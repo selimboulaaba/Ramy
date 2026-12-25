@@ -38,5 +38,8 @@
     "samsung >= 9",
     "not dead",
     "not IE 11"
-  ]
+  ],
+  "engines": {
+    "node": "22.x"
+  }
 }
