@@ -55,14 +55,16 @@ With no `DATABASE_URL`, the server uses an embedded Postgres in `apps/server/.pg
 1. Sign up at https://neon.tech, then create a project (region: Frankfurt).
 2. Copy the **connection string** (`postgresql://…?sslmode=require`).
 
-### 2. Brevo (login emails, 300/day free)
-1. Sign up at https://www.brevo.com (free plan).
-2. **Senders, Domains & Dedicated IPs → Senders → Add a sender**: add your email address and confirm it.
-   If you own a domain, also authenticate it under **Domains**. Emails then land in the inbox instead of spam.
-3. **SMTP & API → API Keys → Generate**, then copy the key.
+### 2. Gmail (login emails from your own Gmail, 100/day free)
+Render's free plan blocks SMTP, so emails are sent by a tiny Google Apps Script running in your Google account (over HTTPS).
+1. Open https://script.google.com while logged in to the Gmail account that should send the codes, then **New project**.
+2. Replace the code with the contents of `apps/server/gmail-relay.gs`, and change `SECRET` to a long random string.
+3. **Deploy → New deployment →** gear icon **→ Web app**. Set *Execute as*: **Me**, *Who has access*: **Anyone**, then **Deploy**.
+4. Click **Authorize access**, choose your account, then **Advanced → Go to (project) → Allow**. This screen appears because the script is yours and unpublished.
+5. Copy the **Web app URL** (`https://script.google.com/macros/s/…/exec`).
 
-> Alternative: Resend (https://resend.com, 100/day free) if you own a domain. Set `EMAIL_PROVIDER=resend` and `RESEND_API_KEY`.
-> Render's free plan blocks SMTP, which is why emails go through an HTTP API (Brevo or Resend) and not Gmail SMTP.
+> Alternatives: Brevo (`EMAIL_PROVIDER=brevo` + `BREVO_API_KEY`) or Resend (`EMAIL_PROVIDER=resend` + `RESEND_API_KEY`).
+> Plain SMTP (`EMAIL_PROVIDER=smtp`, e.g. Gmail with an app password) works locally or on paid hosts, but not on Render's free plan.
 
 ### 3. GitHub
 Push this folder to a new GitHub repository.
@@ -72,7 +74,8 @@ Push this folder to a new GitHub repository.
 2. Fill in:
    - `DATABASE_URL`: the Neon connection string
    - `CLIENT_ORIGIN`: your Vercel URL (put a placeholder now, update it after step 5)
-   - `BREVO_API_KEY`, and `EMAIL_FROM` = `Ramy Tounsi <the-sender-you-verified@…>`
+   - `GMAIL_SCRIPT_URL`: the Web app URL from step 2
+   - `GMAIL_SCRIPT_SECRET`: the same secret you put in the script
 3. Deploy, then check `https://<your-service>.onrender.com/health`.
 
 ### 5. Vercel (the app)

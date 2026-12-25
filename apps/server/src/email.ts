@@ -1,7 +1,14 @@
 const provider = (process.env.EMAIL_PROVIDER ?? 'none').toLowerCase();
 const from = process.env.EMAIL_FROM ?? 'Ramy Tounsi <no-reply@example.com>';
 
-export const emailEnabled = provider === 'brevo' || provider === 'resend';
+/**
+ * Email providers:
+ * - gmail:  your own Gmail account through a small Google Apps Script (HTTPS, works on Render's free plan)
+ * - brevo / resend: transactional email APIs (HTTPS)
+ * - smtp:   any SMTP server, e.g. Gmail with an app password (NOT on Render's free plan: SMTP ports are blocked there)
+ * - none:   codes are printed in the server log (local development)
+ */
+export const emailEnabled = ['gmail', 'brevo', 'resend', 'smtp'].includes(provider);
 
 function parseFrom(value: string) {
   const m = value.match(/^(.*)<(.+)>$/);
@@ -23,6 +30,29 @@ function loginEmailHtml(code: string) {
 export async function sendLoginCode(to: string, code: string): Promise<void> {
   const subject = `${code} — your Ramy Tounsi code`;
   const html = loginEmailHtml(code);
+  if (provider === 'gmail') {
+    const res = await fetch(process.env.GMAIL_SCRIPT_URL ?? '', {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ secret: process.env.GMAIL_SCRIPT_SECRET ?? '', to, subject, html, name: parseFrom(from).name }),
+      redirect: 'follow',
+    });
+    const data = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+    if (!res.ok || !data?.ok) throw new Error(`gmail script ${res.status}: ${data?.error ?? 'unexpected response'}`);
+    return;
+  }
+  if (provider === 'smtp') {
+    const { createTransport } = await import('nodemailer');
+    const port = Number(process.env.SMTP_PORT ?? 465);
+    const transport = createTransport({
+      host: process.env.SMTP_HOST ?? 'smtp.gmail.com',
+      port,
+      secure: port === 465,
+      auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
+    });
+    await transport.sendMail({ from: process.env.EMAIL_FROM ?? process.env.SMTP_USER, to, subject, html });
+    return;
+  }
   if (provider === 'brevo') {
     const res = await fetch('https://api.brevo.com/v3/smtp/email', {
       method: 'POST',
