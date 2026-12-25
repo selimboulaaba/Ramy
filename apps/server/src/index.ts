@@ -1,0 +1,245 @@
+import http from 'node:http';
+import express from 'express';
+import cors from 'cors';
+import { Server } from 'socket.io';
+import { connectDb } from './db.js';
+import { type AuthedRequest, type User, authRoutes, limited, publicUser, requireAuth, userFromToken } from './auth.js';
+import { RoomManager } from './rooms.js';
+import { Push } from './push.js';
+
+const PORT = Number(process.env.PORT ?? 3001);
+const origins = (process.env.CLIENT_ORIGIN ?? 'http://localhost:5173').split(',').map((s) => s.trim()).filter(Boolean);
+const corsOrigin = (origin: string | undefined, cb: (err: Error | null, ok?: boolean) => void) =>
+  cb(null, !origin || origins.includes('*') || origins.includes(origin) || /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+)(:\d+)?$/.test(origin));
+
+const db = await connectDb();
+const app = express();
+app.set('trust proxy', 1);
+app.use(cors({ origin: corsOrigin }));
+app.use(express.json({ limit: '600kb' }));
+
+const server = http.createServer(app);
+const io = new Server(server, { cors: { origin: corsOrigin }, pingInterval: 20_000, pingTimeout: 25_000 });
+const push = new Push(db);
+await push.init();
+const rooms = new RoomManager(io, db, push);
+await rooms.restore();
+
+app.get('/health', (_req, res) => res.json({ ok: true, rooms: rooms.rooms.size }));
+app.use('/api/auth', authRoutes(db));
+
+const auth = requireAuth(db);
+
+app.get('/api/me', auth, async (req, res) => {
+  const user = (req as AuthedRequest).user;
+  res.json({ user: publicUser(user), activeRoom: rooms.activeRoomOf(user.id) });
+});
+
+app.patch('/api/me', auth, async (req, res) => {
+  const user = (req as AuthedRequest).user;
+  const name = typeof req.body?.name === 'string' ? req.body.name.trim().replace(/\s+/g, ' ').slice(0, 16) : user.name;
+  const prefs = req.body?.prefs && typeof req.body.prefs === 'object' ? { ...user.prefs, ...req.body.prefs } : user.prefs;
+  if (JSON.stringify(prefs).length > 4000) return res.status(400).json({ error: 'TOO_BIG' });
+  const [u] = await db.query<User>('update users set name = $2, prefs = $3 where id = $1 returning *', [user.id, name || user.name, JSON.stringify(prefs)]);
+  res.json({ user: publicUser(u) });
+});
+
+// Profile pictures are resized on the phone (256px webp/jpeg) and stored in Postgres
+app.put('/api/me/avatar', auth, async (req, res) => {
+  const user = (req as AuthedRequest).user;
+  const m = typeof req.body?.dataUrl === 'string' && req.body.dataUrl.match(/^data:(image\/(?:webp|jpeg|png));base64,(.+)$/);
+  if (!m) return res.status(400).json({ error: 'BAD_IMAGE' });
+  const buf = Buffer.from(m[2], 'base64');
+  if (buf.length > 300_000) return res.status(400).json({ error: 'TOO_BIG' });
+  await db.query(
+    `insert into avatars (user_id, mime, data, updated_at) values ($1, $2, $3, now())
+     on conflict (user_id) do update set mime = excluded.mime, data = excluded.data, updated_at = now()`,
+    [user.id, m[1], buf],
+  );
+  const [u] = await db.query<User>('update users set avatar_ver = avatar_ver + 1 where id = $1 returning *', [user.id]);
+  res.json({ user: publicUser(u) });
+});
+
+app.delete('/api/me/avatar', auth, async (req, res) => {
+  const user = (req as AuthedRequest).user;
+  await db.query('delete from avatars where user_id = $1', [user.id]);
+  const [u] = await db.query<User>('update users set avatar_ver = 0 where id = $1 returning *', [user.id]);
+  res.json({ user: publicUser(u) });
+});
+
+app.get('/api/avatar/:id', async (req, res) => {
+  const [row] = await db.query<{ mime: string; data: Buffer | Uint8Array }>('select mime, data from avatars where user_id = $1', [req.params.id]);
+  if (!row) return res.status(404).end();
+  res.setHeader('content-type', row.mime);
+  res.setHeader('cache-control', 'public, max-age=31536000, immutable');
+  res.end(Buffer.from(row.data));
+});
+
+app.get('/api/leaderboard', auth, async (req, res) => {
+  if (req.query.period === 'week') {
+    // Weekly league: 3 points per win, 1 per game played, since Monday
+    const rows = await db.query(
+      `select u.id, u.name, u.avatar_ver as "avatarVer", count(*)::int as played,
+              sum(case when gp.won then 1 else 0 end)::int as won, 0 as "roundsWon", u.ramis,
+              (sum(case when gp.won then 3 else 0 end) + count(*))::int as points
+       from game_players gp join games g on g.id = gp.game_id join users u on u.id = gp.user_id
+       where g.finished_at >= date_trunc('week', now())
+       group by u.id order by points desc, won desc limit 50`,
+    );
+    return res.json({ players: rows });
+  }
+  const rows = await db.query(
+    `select id, name, avatar_ver as "avatarVer", games_played as played, games_won as won, rounds_won as "roundsWon", ramis
+     from users where games_played > 0 order by games_won desc, ramis desc, games_played asc limit 50`,
+  );
+  res.json({ players: rows });
+});
+
+app.get('/api/me/achievements', auth, async (req, res) => {
+  const rows = await db.query('select code, unlocked_at as "at" from achievements where user_id = $1', [(req as AuthedRequest).user.id]);
+  res.json({ achievements: rows });
+});
+
+app.get('/api/push/key', (_req, res) => res.json({ key: push.publicKey }));
+app.post('/api/push/subscribe', auth, async (req, res) => {
+  try {
+    await push.subscribe((req as AuthedRequest).user.id, req.body?.subscription);
+    res.json({ ok: true });
+  } catch {
+    res.status(400).json({ error: 'BAD_SUBSCRIPTION' });
+  }
+});
+app.post('/api/push/unsubscribe', auth, async (req, res) => {
+  if (typeof req.body?.endpoint === 'string') await push.unsubscribe(req.body.endpoint);
+  res.json({ ok: true });
+});
+
+app.get('/api/me/games', auth, async (req, res) => {
+  const user = (req as AuthedRequest).user;
+  const rows = await db.query(
+    `select g.id, g.finished_at as "finishedAt", g.players, g.settings, g.rounds, gp.won, gp.total, gp.seat
+     from game_players gp join games g on g.id = gp.game_id where gp.user_id = $1 order by g.finished_at desc limit 20`,
+    [user.id],
+  );
+  res.json({ games: rows });
+});
+
+// ---------- realtime ----------
+io.use(async (socket, next) => {
+  const user = await userFromToken(db, socket.handshake.auth?.token).catch(() => null);
+  if (!user) return next(new Error('UNAUTHORIZED'));
+  socket.data.user = user;
+  next();
+});
+
+io.on('connection', (socket) => {
+  const user = socket.data.user as User;
+  let current: string | null = null;
+  const room = () => (current ? rooms.rooms.get(current) : undefined);
+  const ack = (cb: unknown, payload: unknown) => typeof cb === 'function' && cb(payload);
+
+  socket.data.visible = socket.handshake.auth?.visible !== false;
+  const leaveVoice = () => {
+    if (!current) return;
+    const set = rooms.voice.get(current);
+    if (set?.delete(user.id)) io.to(`room:${current}`).emit('voice:peers', [...set]);
+  };
+  const enter = (code: string) => {
+    if (current && current !== code) {
+      leaveVoice();
+      socket.leave(`room:${current}`);
+    }
+    current = code;
+    socket.join(`room:${code}`);
+  };
+
+  socket.on('presence', (visible: boolean) => {
+    socket.data.visible = visible !== false;
+  });
+
+  socket.on('room:create', (settings, cb) => {
+    const r = rooms.create(user, settings ?? {});
+    enter(r.code);
+    rooms.broadcast(r);
+    ack(cb, { code: r.code });
+  });
+
+  socket.on('room:join', (code: string, cb) => {
+    const r = rooms.rooms.get(String(code ?? '').toUpperCase());
+    if (!r) return ack(cb, { error: 'ROOM_NOT_FOUND' });
+    rooms.join(r, user);
+    enter(r.code);
+    rooms.presence(r);
+    ack(cb, { code: r.code, seat: rooms.seatOf(r, user.id) });
+  });
+
+  socket.on('room:leave', () => {
+    const r = room();
+    if (!r) return;
+    rooms.leave(r, user.id);
+    socket.leave(`room:${r.code}`);
+    current = null;
+    if (rooms.rooms.has(r.code)) rooms.broadcast(r);
+  });
+
+  socket.on('room:seat', (to: number) => { const r = room(); if (r) { rooms.moveSeat(r, user.id, Number(to)); rooms.broadcast(r); } });
+  socket.on('room:settings', (s) => { const r = room(); if (r) { rooms.updateSettings(r, user.id, s ?? {}); rooms.broadcast(r); } });
+  socket.on('room:addBot', (seat?: number) => { const r = room(); if (r) { rooms.addBot(r, user.id, seat); rooms.broadcast(r); } });
+  socket.on('room:kick', (seat: number) => { const r = room(); if (r) { rooms.kick(r, user.id, Number(seat)); rooms.broadcast(r); } });
+  socket.on('room:start', (cb) => { const r = room(); if (r) ack(cb, { error: rooms.start(r, user.id) }); });
+  socket.on('room:ready', () => { const r = room(); if (r) rooms.markReady(r, user.id); });
+  socket.on('room:rematch', () => { const r = room(); if (r) rooms.rematch(r, user.id); });
+
+  socket.on('game:action', (action, cb) => {
+    const r = room();
+    if (!r) return ack(cb, { error: 'NO_ROOM' });
+    ack(cb, { error: rooms.act(r, user.id, action) });
+  });
+
+  socket.on('chat', (text: string) => {
+    const r = room();
+    if (!r || typeof text !== 'string' || limited(`chat:${user.id}`, 5, 5000)) return;
+    rooms.chat(r, user, text);
+  });
+
+  socket.on('nudge', (cb) => {
+    const r = room();
+    if (!r) return;
+    ack(cb, { error: rooms.nudge(r, user) });
+  });
+
+  // ---- voice chat: WebRTC mesh, the server only relays signalling messages ----
+  socket.on('voice:join', () => {
+    const r = room();
+    if (!r) return;
+    const set = rooms.voice.get(r.code) ?? new Set<string>();
+    set.add(user.id);
+    rooms.voice.set(r.code, set);
+    io.to(`room:${r.code}`).emit('voice:peers', [...set]);
+  });
+  socket.on('voice:leave', leaveVoice);
+  socket.on('voice:signal', (msg: { to: string; data: unknown }) => {
+    const r = room();
+    if (!r || typeof msg?.to !== 'string') return;
+    for (const s of io.sockets.sockets.values()) {
+      if (s.data.user?.id === msg.to && s.rooms.has(`room:${r.code}`)) s.emit('voice:signal', { from: user.id, data: msg.data });
+    }
+  });
+
+  socket.on('react', (id: string) => {
+    const r = room();
+    if (!r || typeof id !== 'string' || id.length > 24 || limited(`react:${user.id}`, 3, 3000)) return;
+    io.to(`room:${r.code}`).emit('react', { userId: user.id, id, at: Date.now() });
+    // quick phrases are part of the conversation too
+    rooms.chat(r, user, id);
+  });
+
+  socket.on('disconnect', () => {
+    const r = room();
+    const stillHere = [...io.sockets.sockets.values()].some((s) => s.id !== socket.id && s.data.user?.id === user.id && r && s.rooms.has(`room:${r.code}`));
+    if (!stillHere) leaveVoice();
+    if (r) setTimeout(() => rooms.rooms.has(r.code) && rooms.presence(r), 300);
+  });
+});
+
+server.listen(PORT, () => console.log(`[ramy] server listening on :${PORT}`));

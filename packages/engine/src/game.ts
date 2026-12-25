@@ -1,0 +1,466 @@
+import { type Card, type Rng, createDecks, shuffle, handTotal, isJoker } from './cards';
+import { type MeldCard, type MeldType, analyzeMeld } from './melds';
+import { type GameSettings, sanitizeSettings } from './settings';
+import { findBestMelds } from './bot';
+
+export const HAND_SIZE = 14;
+export const NEVER_OPENED_PENALTY = 100;
+
+export interface PlayerInfo {
+  id: string;
+  name: string;
+  isBot?: boolean;
+}
+
+export interface Meld {
+  id: string;
+  owner: number;
+  type: MeldType;
+  cards: MeldCard[];
+}
+
+export interface RoundResult {
+  round: number;
+  winner: number | null;
+  rami: boolean;
+  scores: number[];
+  hands: Card[][];
+  opened: boolean[];
+  /** Why each seat scored what it did, for the round summary. */
+  breakdown: ScoreReason[];
+  /** Penalty multiplier applied this round (2 after a rami). */
+  mult: number;
+}
+
+export type ScoreReason =
+  | { kind: 'won' }
+  | { kind: 'partner' }
+  | { kind: 'blocked' }
+  | { kind: 'never'; base: number }
+  | { kind: 'hand'; base: number; cards: number };
+
+export type GameEventKind = 'draw_stock' | 'draw_discard' | 'return_discard' | 'meld' | 'open' | 'layoff' | 'swap' | 'discard' | 'out' | 'round_start';
+
+export interface GameEvent {
+  seq: number;
+  seat: number;
+  kind: GameEventKind;
+  cards?: Card[];
+  points?: number;
+}
+
+export type Phase = 'draw' | 'play' | 'roundEnd' | 'gameEnd';
+
+export interface GameState {
+  settings: GameSettings;
+  players: PlayerInfo[];
+  round: number;
+  starter: number;
+  stock: Card[];
+  discard: Card[];
+  hands: Card[][];
+  melds: Meld[];
+  opened: boolean[];
+  turn: number;
+  turnNo: number;
+  phase: Phase;
+  /** Card taken from the discard pile this turn. */
+  took: string | null;
+  /** Player returned the discard and must now draw from the stock. */
+  discardBlocked: boolean;
+  openedThisTurn: boolean;
+  history: RoundResult[];
+  meldSeq: number;
+  events: GameEvent[];
+  eventSeq: number;
+  /** Winning seats once the game is over. */
+  winners: number[] | null;
+}
+
+export type Action =
+  | { type: 'draw'; from: 'stock' | 'discard' }
+  | { type: 'returnDiscard' }
+  | { type: 'meld'; melds: string[][] }
+  | { type: 'layoff'; meldId: string; cardIds: string[] }
+  | { type: 'swap'; meldId: string; cardId: string }
+  | { type: 'discard'; cardId: string }
+  /**
+   * Go out in one move without having opened: no minimum points, as long as every card goes into new melds
+   * or onto melds already on the table, with at most one card left to throw.
+   */
+  | { type: 'goOut'; melds: string[][]; layoffs: { meldId: string; cardIds: string[] }[]; discardId?: string };
+
+export type ErrorCode =
+  | 'NOT_YOUR_TURN' | 'WRONG_PHASE' | 'CANNOT_TAKE_DISCARD' | 'EMPTY_DISCARD' | 'CARD_NOT_IN_HAND'
+  | 'INVALID_MELD' | 'OPENING_TOO_LOW' | 'OPENING_NEEDS_RUN' | 'OPENING_NEEDS_CLEAN_RUN' | 'NOT_OPENED'
+  | 'MUST_KEEP_CARD' | 'MUST_USE_TAKEN' | 'CANNOT_DISCARD_TAKEN' | 'NO_SWAP' | 'UNKNOWN_MELD' | 'BAD_ACTION' | 'CARD_IS_PLAYABLE' | 'CANNOT_GO_OUT';
+
+export class RamyError extends Error {
+  constructor(public code: ErrorCode, public detail?: string) {
+    super(code);
+  }
+}
+
+/** Would this card fit onto one of the melds already on the table? */
+export function fitsOnTable(state: GameState, card: Card): boolean {
+  return state.melds.some((m) => !!analyzeMeld([...m.cards.map((c) => c.card), card], state.settings.maxJokersPerMeld, m.type));
+}
+
+/** Cards this player is currently allowed to throw away. */
+export function discardableCards(state: GameState, seat: number): Card[] {
+  const hand = state.hands[seat].filter((c) => c.id !== state.took);
+  if (!state.settings.noPlayableDiscard) return hand;
+  const free = hand.filter((c) => !fitsOnTable(state, c));
+  // if every card fits somewhere, the rule cannot be respected: allow any
+  return free.length ? free : hand;
+}
+
+export const teamOf = (s: GameSettings, seat: number): number | null => (s.teams ? seat % 2 : null);
+
+export function createGame(settingsIn: Partial<GameSettings>, players: PlayerInfo[], rng: Rng): GameState {
+  if (players.length < 2 || players.length > 4) throw new RamyError('BAD_ACTION', 'players');
+  const settings = sanitizeSettings(settingsIn);
+  if (settings.teams && players.length !== 4) settings.teams = false;
+  const state: GameState = {
+    settings,
+    players,
+    round: 0,
+    starter: -1,
+    stock: [],
+    discard: [],
+    hands: [],
+    melds: [],
+    opened: [],
+    turn: 0,
+    turnNo: 0,
+    phase: 'roundEnd',
+    took: null,
+    discardBlocked: false,
+    openedThisTurn: false,
+    history: [],
+    meldSeq: 0,
+    events: [],
+    eventSeq: 0,
+    winners: null,
+  };
+  return startNextRound(state, rng);
+}
+
+function pushEvent(state: GameState, e: Omit<GameEvent, 'seq'>) {
+  state.events.push({ ...e, seq: ++state.eventSeq });
+  if (state.events.length > 30) state.events.splice(0, state.events.length - 30);
+}
+
+export function startNextRound(prev: GameState, rng: Rng): GameState {
+  if (prev.phase === 'gameEnd') throw new RamyError('WRONG_PHASE');
+  if (prev.phase !== 'roundEnd') throw new RamyError('WRONG_PHASE');
+  const state = structuredClone(prev);
+  const n = state.players.length;
+  const deck = shuffle(createDecks(), rng);
+  state.round += 1;
+  state.starter = (state.starter + 1) % n;
+  state.hands = state.players.map(() => deck.splice(0, HAND_SIZE));
+  state.stock = deck;
+  state.discard = [];
+  state.melds = [];
+  state.opened = state.players.map(() => false);
+  state.turn = state.starter;
+  state.turnNo = 1;
+  state.phase = 'draw';
+  resetTurn(state);
+  pushEvent(state, { seat: state.starter, kind: 'round_start' });
+  return state;
+}
+
+function resetTurn(state: GameState) {
+  state.took = null;
+  state.discardBlocked = false;
+  state.openedThisTurn = false;
+}
+
+function takeFromHand(hand: Card[], ids: string[]): Card[] {
+  if (new Set(ids).size !== ids.length) throw new RamyError('BAD_ACTION', 'duplicate');
+  return ids.map((id) => {
+    const card = hand.find((c) => c.id === id);
+    if (!card) throw new RamyError('CARD_NOT_IN_HAND', id);
+    return card;
+  });
+}
+
+const removeFromHand = (hand: Card[], ids: string[]) => hand.filter((c) => !ids.includes(c.id));
+
+export function canTakeDiscard(state: GameState, seat: number): boolean {
+  if (state.phase !== 'draw' || state.turn !== seat || state.discardBlocked || !state.discard.length) return false;
+  return state.settings.discardRule !== 'opened_only' || state.opened[seat];
+}
+
+export function applyAction(prev: GameState, seat: number, action: Action, rng: Rng): GameState {
+  if (prev.phase === 'roundEnd' || prev.phase === 'gameEnd') throw new RamyError('WRONG_PHASE');
+  if (prev.turn !== seat) throw new RamyError('NOT_YOUR_TURN');
+  const state = structuredClone(prev);
+  const s = state.settings;
+  const hand = state.hands[seat];
+
+  switch (action.type) {
+    case 'draw': {
+      if (state.phase !== 'draw') throw new RamyError('WRONG_PHASE');
+      if (action.from === 'discard') {
+        if (!state.discard.length) throw new RamyError('EMPTY_DISCARD');
+        if (!canTakeDiscard(state, seat)) throw new RamyError('CANNOT_TAKE_DISCARD');
+        const card = state.discard.pop()!;
+        hand.push(card);
+        state.took = card.id;
+        pushEvent(state, { seat, kind: 'draw_discard', cards: [card] });
+      } else {
+        if (!state.stock.length) {
+          const top = state.discard.pop();
+          state.stock = shuffle(state.discard, rng);
+          state.discard = top ? [top] : [];
+        }
+        const card = state.stock.pop();
+        if (!card) return endRound(state, null);
+        hand.push(card);
+        pushEvent(state, { seat, kind: 'draw_stock' });
+      }
+      state.phase = 'play';
+      return state;
+    }
+
+    case 'returnDiscard': {
+      if (state.phase !== 'play' || !state.took) throw new RamyError('WRONG_PHASE');
+      const card = hand.find((c) => c.id === state.took);
+      if (!card) throw new RamyError('CARD_NOT_IN_HAND');
+      state.hands[seat] = removeFromHand(hand, [card.id]);
+      state.discard.push(card);
+      state.took = null;
+      state.discardBlocked = true;
+      state.phase = 'draw';
+      pushEvent(state, { seat, kind: 'return_discard', cards: [card] });
+      return state;
+    }
+
+    case 'meld': {
+      if (state.phase !== 'play') throw new RamyError('WRONG_PHASE');
+      if (!Array.isArray(action.melds) || !action.melds.length) throw new RamyError('BAD_ACTION');
+      const allIds = action.melds.flat();
+      const cards = takeFromHand(hand, allIds);
+      if (hand.length - cards.length < 1) throw new RamyError('MUST_KEEP_CARD');
+      const byId = new Map(cards.map((c) => [c.id, c]));
+      const shapes = action.melds.map((ids) => {
+        const shape = analyzeMeld(ids.map((id) => byId.get(id)!), s.maxJokersPerMeld);
+        if (!shape) throw new RamyError('INVALID_MELD');
+        return shape;
+      });
+      const points = shapes.reduce((t, m) => t + m.points, 0);
+      const opening = !state.opened[seat];
+      if (opening) {
+        if (points < s.openingPoints) throw new RamyError('OPENING_TOO_LOW', String(points));
+        if (s.openingRun === 'run' && !shapes.some((m) => m.type === 'run')) throw new RamyError('OPENING_NEEDS_RUN');
+        if (s.openingRun === 'clean_run' && !shapes.some((m) => m.type === 'run' && m.jokers === 0))
+          throw new RamyError('OPENING_NEEDS_CLEAN_RUN');
+        state.opened[seat] = true;
+        state.openedThisTurn = true;
+      }
+      for (const shape of shapes) {
+        state.melds.push({ id: `m${++state.meldSeq}`, owner: seat, type: shape.type, cards: shape.cards });
+      }
+      state.hands[seat] = removeFromHand(hand, allIds);
+      pushEvent(state, { seat, kind: opening ? 'open' : 'meld', cards, points });
+      return state;
+    }
+
+    case 'layoff': {
+      if (state.phase !== 'play') throw new RamyError('WRONG_PHASE');
+      if (!state.opened[seat]) throw new RamyError('NOT_OPENED');
+      const meld = state.melds.find((m) => m.id === action.meldId);
+      if (!meld) throw new RamyError('UNKNOWN_MELD');
+      const cards = takeFromHand(hand, action.cardIds ?? []);
+      if (!cards.length) throw new RamyError('BAD_ACTION');
+      if (hand.length - cards.length < 1) throw new RamyError('MUST_KEEP_CARD');
+      const shape = analyzeMeld([...meld.cards.map((m) => m.card), ...cards], s.maxJokersPerMeld, meld.type);
+      if (!shape) throw new RamyError('INVALID_MELD');
+      meld.cards = shape.cards;
+      state.hands[seat] = removeFromHand(hand, action.cardIds);
+      pushEvent(state, { seat, kind: 'layoff', cards });
+      return state;
+    }
+
+    case 'swap': {
+      if (state.phase !== 'play') throw new RamyError('WRONG_PHASE');
+      if (!state.opened[seat]) throw new RamyError('NOT_OPENED');
+      const meld = state.melds.find((m) => m.id === action.meldId);
+      if (!meld) throw new RamyError('UNKNOWN_MELD');
+      const [card] = takeFromHand(hand, [action.cardId]);
+      if (isJoker(card)) throw new RamyError('NO_SWAP');
+      const naturalSuits = meld.cards.filter((m) => !isJoker(m.card)).map((m) => m.card.suit);
+      const slot = meld.cards.find((m) => {
+        if (!isJoker(m.card)) return false;
+        if (meld.type === 'run') return m.suit === card.suit && (m.rank === card.rank || (m.rank === 14 && card.rank === 1));
+        return m.rank === card.rank && !naturalSuits.includes(card.suit);
+      });
+      if (!slot) throw new RamyError('NO_SWAP');
+      const joker = slot.card;
+      const shape = analyzeMeld(meld.cards.map((m) => (m === slot ? card : m.card)), s.maxJokersPerMeld, meld.type);
+      if (!shape) throw new RamyError('NO_SWAP');
+      meld.cards = shape.cards;
+      state.hands[seat] = [...removeFromHand(hand, [card.id]), joker];
+      pushEvent(state, { seat, kind: 'swap', cards: [card, joker] });
+      return state;
+    }
+
+    case 'discard': {
+      if (state.phase !== 'play') throw new RamyError('WRONG_PHASE');
+      const [card] = takeFromHand(hand, [action.cardId]);
+      if (state.took === card.id) throw new RamyError('CANNOT_DISCARD_TAKEN');
+      if (state.took && s.discardRule === 'must_use' && hand.some((c) => c.id === state.took))
+        throw new RamyError('MUST_USE_TAKEN');
+      if (!discardableCards(state, seat).some((c) => c.id === card.id)) throw new RamyError('CARD_IS_PLAYABLE');
+      state.hands[seat] = removeFromHand(hand, [card.id]);
+      state.discard.push(card);
+      pushEvent(state, { seat, kind: 'discard', cards: [card] });
+      if (!state.hands[seat].length) return endRound(state, seat);
+      state.turn = (state.turn + 1) % state.players.length;
+      state.turnNo += 1;
+      state.phase = 'draw';
+      resetTurn(state);
+      return state;
+    }
+
+    case 'goOut': {
+      if (state.phase !== 'play') throw new RamyError('WRONG_PHASE');
+      if (state.opened[seat]) throw new RamyError('BAD_ACTION');
+      const melds = Array.isArray(action.melds) ? action.melds : [];
+      const layoffs = Array.isArray(action.layoffs) ? action.layoffs : [];
+      const used = [...melds.flat(), ...layoffs.flatMap((l) => l.cardIds ?? [])];
+      const all = action.discardId ? [...used, action.discardId] : used;
+      const cards = takeFromHand(hand, all);
+      if (cards.length !== hand.length) throw new RamyError('CANNOT_GO_OUT');
+      if (action.discardId && action.discardId === state.took) throw new RamyError('CANNOT_DISCARD_TAKEN');
+      const byId = new Map(cards.map((c) => [c.id, c]));
+      for (const ids of melds) {
+        const shape = analyzeMeld(ids.map((id) => byId.get(id)!), s.maxJokersPerMeld);
+        if (!shape) throw new RamyError('INVALID_MELD');
+        state.melds.push({ id: `m${++state.meldSeq}`, owner: seat, type: shape.type, cards: shape.cards });
+      }
+      for (const l of layoffs) {
+        const meld = state.melds.find((m) => m.id === l.meldId);
+        if (!meld) throw new RamyError('UNKNOWN_MELD');
+        const shape = analyzeMeld([...meld.cards.map((m) => m.card), ...l.cardIds.map((id) => byId.get(id)!)], s.maxJokersPerMeld, meld.type);
+        if (!shape) throw new RamyError('INVALID_MELD');
+        meld.cards = shape.cards;
+      }
+      state.opened[seat] = true;
+      state.openedThisTurn = true;
+      state.hands[seat] = [];
+      pushEvent(state, { seat, kind: 'open', cards: used.map((id) => byId.get(id)!) });
+      if (action.discardId) {
+        const last = byId.get(action.discardId)!;
+        state.discard.push(last);
+        pushEvent(state, { seat, kind: 'discard', cards: [last] });
+      }
+      return endRound(state, seat);
+    }
+
+    default:
+      throw new RamyError('BAD_ACTION');
+  }
+}
+
+/**
+ * For a player who has not opened: a way to put every card down this turn (new melds + cards added to the
+ * table's melds), leaving at most one card to throw. Returns the goOut action, or null.
+ */
+export function findGoOut(state: GameState, seat: number): Extract<Action, { type: 'goOut' }> | null {
+  if (state.opened[seat] || state.phase !== 'play') return null;
+  const s = state.settings;
+  const hand = state.hands[seat];
+
+  const tryWith = (meldIds: string[][]) => {
+    const used = new Set(meldIds.flat());
+    let left = hand.filter((c) => !used.has(c.id));
+    // simulate laying off onto the table's melds (and the new ones)
+    const table = [
+      ...state.melds.map((m) => ({ id: m.id, type: m.type, cards: m.cards.map((c) => c.card) })),
+    ];
+    const layoffs = new Map<string, string[]>();
+    let progress = true;
+    while (left.length > 1 && progress) {
+      progress = false;
+      for (const card of [...left].sort((a, b) => Number(isJoker(a)) - Number(isJoker(b)))) {
+        const target = table.find((m) => analyzeMeld([...m.cards, card], s.maxJokersPerMeld, m.type));
+        if (!target) continue;
+        target.cards.push(card);
+        layoffs.set(target.id, [...(layoffs.get(target.id) ?? []), card.id]);
+        left = left.filter((c) => c.id !== card.id);
+        progress = true;
+        if (left.length <= 1) break;
+      }
+    }
+    if (left.length > 1) return null;
+    if (left.length === 1 && left[0].id === state.took) return null;
+    return {
+      type: 'goOut' as const,
+      melds: meldIds,
+      layoffs: [...layoffs].map(([meldId, cardIds]) => ({ meldId, cardIds })),
+      discardId: left[0]?.id,
+    };
+  };
+
+  const direct = tryWith([]);
+  if (direct) return direct;
+  let found: Extract<Action, { type: 'goOut' }> | null = null;
+  findBestMelds(hand, s.maxJokersPerMeld, 0, (p) => {
+    if (found) return false;
+    found = tryWith(p.melds);
+    return !!found;
+  });
+  return found;
+}
+
+export function seatTotals(state: GameState): number[] {
+  return state.players.map((_, seat) => state.history.reduce((t, r) => t + r.scores[seat], 0));
+}
+
+export function teamTotals(state: GameState): number[] | null {
+  if (!state.settings.teams) return null;
+  const totals = seatTotals(state);
+  return [totals[0] + totals[2], totals[1] + totals[3]];
+}
+
+function endRound(state: GameState, winner: number | null): GameState {
+  const s = state.settings;
+  const rami = winner !== null && state.openedThisTurn;
+  const mult = rami && s.doubleOnRami ? 2 : 1;
+  const breakdown: ScoreReason[] = state.players.map((_, seat) => {
+    if (winner === null) return { kind: 'blocked' };
+    if (seat === winner) return { kind: 'won' };
+    if (s.teams && teamOf(s, seat) === teamOf(s, winner)) return { kind: 'partner' };
+    if (!state.opened[seat]) return { kind: 'never', base: NEVER_OPENED_PENALTY };
+    return { kind: 'hand', base: handTotal(state.hands[seat]), cards: state.hands[seat].length };
+  });
+  const scores = breakdown.map((b) => ('base' in b ? b.base * mult : 0));
+  state.history.push({
+    round: state.round,
+    winner,
+    rami,
+    scores,
+    hands: state.hands.map((h) => [...h]),
+    opened: [...state.opened],
+    breakdown,
+    mult,
+  });
+  if (winner !== null) pushEvent(state, { seat: winner, kind: 'out' });
+  state.phase = 'roundEnd';
+
+  const totals = teamTotals(state) ?? seatTotals(state);
+  const over = s.endMode === 'points' ? totals.some((t) => t >= s.targetPoints) : state.history.length >= s.rounds;
+  if (over) {
+    state.phase = 'gameEnd';
+    const best = Math.min(...totals);
+    const winningEntities = totals.map((t, i) => (t === best ? i : -1)).filter((i) => i >= 0);
+    state.winners = s.teams
+      ? state.players.map((_, seat) => seat).filter((seat) => winningEntities.includes(seat % 2))
+      : winningEntities;
+  }
+  return state;
+}

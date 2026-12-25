@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1467b3"/>
+      <stop offset="1" stop-color="#0b3f73"/>
+    </linearGradient>
+    <pattern id="z" width="64" height="64" patternUnits="userSpaceOnUse">
+      <path d="M32 6 L39 25 L58 32 L39 39 L32 58 L25 39 L6 32 L25 25 Z" fill="none" stroke="#ffffff" stroke-opacity=".12" stroke-width="3"/>
+    </pattern>
+  </defs>
+  <rect width="512" height="512" fill="url(#bg)"/>
+  <rect width="512" height="512" fill="url(#z)"/>
+  <g transform="translate(256 286)">
+    <g transform="rotate(-14) translate(-150 -170)">
+      <rect width="190" height="270" rx="22" fill="#b3261e" stroke="#fff" stroke-width="10"/>
+      <path d="M95 75 L112 118 L155 135 L112 152 L95 195 L78 152 L35 135 L78 118 Z" fill="#f2c14e"/>
+    </g>
+    <g transform="rotate(10) translate(-40 -175)">
+      <rect width="190" height="270" rx="22" fill="#fffaf0" stroke="#e8dcc4" stroke-width="6"/>
+      <text x="22" y="70" font-family="Georgia, serif" font-size="64" font-weight="900" fill="#b3261e">A</text>
+      <path d="M95 115 C70 85 35 105 50 140 C60 165 95 185 95 205 C95 185 130 165 140 140 C155 105 120 85 95 115 Z" fill="#b3261e"/>
+    </g>
+  </g>
+</svg>

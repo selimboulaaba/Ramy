@@ -1,0 +1,77 @@
+import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { api } from '../lib/api';
+import { useSession } from '../lib/session';
+import { Avatar, Segmented, ZelligeBand } from '../components/ui';
+import { Icon } from '../components/Icon';
+
+interface Row {
+  id: string;
+  name: string;
+  avatarVer: number;
+  played: number;
+  won: number;
+  ramis: number;
+  points?: number;
+}
+
+export function Leaderboard() {
+  const { t, user } = useSession();
+  const [period, setPeriod] = useState<'week' | 'all'>('week');
+  const [rows, setRows] = useState<Row[] | null>(null);
+  useEffect(() => {
+    setRows(null);
+    api<{ players: Row[] }>(`/api/leaderboard${period === 'week' ? '?period=week' : ''}`)
+      .then((r) => setRows(r.players))
+      .catch(() => setRows([]));
+  }, [period]);
+
+  return (
+    <div className="page">
+      <header className="page-head">
+        <Link to="/" className="back" aria-label={t('back')}><Icon name="back" /></Link>
+        <h2>{t('leaderboard')}</h2>
+      </header>
+      <ZelligeBand />
+      <Segmented
+        value={period}
+        onChange={setPeriod}
+        options={[
+          { value: 'week', label: t('thisWeek') },
+          { value: 'all', label: t('allTime') },
+        ]}
+      />
+      {period === 'week' && <p className="muted small league-hint">{t('leagueHint')}</p>}
+      <div className="panel">
+        {rows === null && <div className="dots"><span /><span /><span /></div>}
+        {rows?.length === 0 && <p className="muted center">{t('noGames')}</p>}
+        <ol className="board">
+          {rows?.map((r, i) => (
+            <li key={r.id} className={`${r.id === user?.id ? 'me' : ''} ${i === 0 && period === 'week' ? 'bey' : ''}`}>
+              <span className={`rank r${i + 1}`}>{i + 1}</span>
+              <Avatar id={r.id} name={r.name} ver={r.avatarVer} size={38} />
+              <span className="name">
+                {r.name}
+                {i === 0 && period === 'week' && (
+                  <span className="title-badge"><Icon name="crown" size={12} /> {t('bey')}</span>
+                )}
+              </span>
+              {period === 'week' ? (
+                <>
+                  <span className="stat" title={t('won')}><Icon name="trophy" size={14} /> {r.won}</span>
+                  <span className="stat strong">{r.points} <small>{t('leaguePts')}</small></span>
+                </>
+              ) : (
+                <>
+                  <span className="stat" title={t('won')}><Icon name="trophy" size={14} /> {r.won}</span>
+                  <span className="stat" title={t('winRate')}>{Math.round((100 * r.won) / Math.max(1, r.played))}%</span>
+                  <span className="stat" title={t('ramis')}>R {r.ramis}</span>
+                </>
+              )}
+            </li>
+          ))}
+        </ol>
+      </div>
+    </div>
+  );
+}

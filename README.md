@@ -1,0 +1,91 @@
+# 🃏 Ramy Tounsi
+
+Tunisian Rami online with your friends. It's an installable PWA (Android and iPhone) with a real-time game server.
+
+- **apps/web**: React + Vite PWA, deployed on **Vercel**
+- **apps/server**: Node + Express + Socket.IO, deployed on **Render** (free tier)
+- **packages/engine**: all the rules in pure TypeScript (shared by the server, the bots and the app's hints), with tests
+- **Database**: **Neon** Postgres (users, sessions, profile pictures, rooms, game history). Tables are created automatically on startup.
+
+Everything runs on free plans. No credit card needed.
+
+## Features
+
+- Sign in with a **6-digit code sent by email**. No passwords.
+- **Use the same account on several phones**: sign in with your email again, or use a "Connect another phone" code generated on a phone that's already logged in.
+- 2, 3 or 4 players, or **2 vs 2 teams**. Fill empty seats with bots ("Am Salah", "Khalti Fatma"…).
+- Room settings: opening at 71 or 51 · opening run required (joker OK / no joker / not required) · discard pile rule (free / only after opening / must be played at once) · jokers per meld · end at a **points limit ending in 1** (101, 501, 1001, 7001…) or after **N rounds** · turn timer · rami doubles penalties.
+- Rules: 2×54 cards (each deck has its own back) = 108 cards and 4 jokers, 14 cards each. Never opened = **100 points**. Swap jokers, add to any meld.
+- Tunisian look: tables Sidi Bou Saïd, Café Chaouch, Médina, Kairouan, Djerba and Sahara · card backs Zellige, Khomsa, Hout, Yasmine, Mergoum and Classic, with a colour per deck · K/Q/J faces with crown, jasmine and chechia · darbuka sounds · confetti in the flag's colours.
+- Interface in Tounsi (Derja), French or English.
+- Quick reactions ("Yezzi!", "Sa77a!", "Brabbi!", 🫖, 🌶️…), chat, WhatsApp invite links, "💡" hint button, leaderboard, stats, game history, profile picture.
+- Turn timer with auto-play, rejoin after a disconnect, and games survive a server restart.
+
+## New in this version
+- **Rules**: a card that fits on a meld already on the table can't be thrown (room setting, on by default). A player who never opened can still **finish without 71 points** if every card goes down at once, into new melds or onto the table's melds (counts as a rami).
+- **"Your turn" notifications** (Web Push, free) and a **Nudge** button. On iPhone, notifications need the app added to the home screen (iOS 16.4+).
+- **Smart hand**: one-tap grouping of your combinations, glowing cards that fit on the table, and a plain-words reason when a selection isn't valid.
+- **Weekly league** (3 pts per win + 1 per game, resets Monday, #1 is the *Bey du Ramy*) and **10 achievements**.
+- **Café ambience** with a volume slider.
+- **Disconnects**: a player who drops gets 25 s to come back, then a bot plays for them until they return.
+- **QR code** invites, a **wake-up screen** with rule tips, and **illustrated K/Q/J** cards.
+- **Clear scores**: ranking, why each player scored what they did, progress toward the limit, and running totals.
+- **Chat bubbles** on the table and **live voice chat** (WebRTC, phone to phone).
+
+### Notes
+- Notification keys are generated automatically and stored in the database. To set your own, add `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT` (mailto:…) on Render.
+- Voice chat uses free public STUN servers. It works on most Wi-Fi and 4G networks; some strict mobile networks block direct connections and would need a TURN relay (paid, or free tiers that need an account).
+- **Keep the server awake in the evenings:** create a free job on https://cron-job.org that calls `https://<your-service>.onrender.com/health` every 10 minutes during your usual playing hours. Render's free plan includes 750 hours a month, which is enough for one always-on service.
+
+## Run it locally
+
+```bash
+npm install
+cp apps/server/.env.example apps/server/.env   # works as-is: embedded DB, login code shown on screen
+npm run dev:server     # http://localhost:3001
+npm run dev:web        # http://localhost:5173 (also on your Wi-Fi: http://<your-PC-IP>:5173)
+npm test               # rules engine tests
+```
+
+With no `DATABASE_URL`, the server uses an embedded Postgres in `apps/server/.pglite/`. With `DEV_SHOW_CODE=1` and no email provider, the login code is shown right on the login screen.
+
+## Deploy (free, no credit card)
+
+### 1. Neon (database)
+1. Sign up at https://neon.tech, then create a project (region: Frankfurt).
+2. Copy the **connection string** (`postgresql://…?sslmode=require`).
+
+### 2. Brevo (login emails, 300/day free)
+1. Sign up at https://www.brevo.com (free plan).
+2. **Senders, Domains & Dedicated IPs → Senders → Add a sender**: add your email address and confirm it.
+   If you own a domain, also authenticate it under **Domains**. Emails then land in the inbox instead of spam.
+3. **SMTP & API → API Keys → Generate**, then copy the key.
+
+> Alternative: Resend (https://resend.com, 100/day free) if you own a domain. Set `EMAIL_PROVIDER=resend` and `RESEND_API_KEY`.
+> Render's free plan blocks SMTP, which is why emails go through an HTTP API (Brevo or Resend) and not Gmail SMTP.
+
+### 3. GitHub
+Push this folder to a new GitHub repository.
+
+### 4. Render (game server)
+1. https://render.com → **New → Blueprint**, then pick your repo. `render.yaml` is detected.
+2. Fill in:
+   - `DATABASE_URL`: the Neon connection string
+   - `CLIENT_ORIGIN`: your Vercel URL (put a placeholder now, update it after step 5)
+   - `BREVO_API_KEY`, and `EMAIL_FROM` = `Ramy Tounsi <the-sender-you-verified@…>`
+3. Deploy, then check `https://<your-service>.onrender.com/health`.
+
+### 5. Vercel (the app)
+1. https://vercel.com → **Add New → Project**, then pick the repo.
+2. **Root Directory: `apps/web`** (the Vite framework is detected).
+3. Environment variable `VITE_SERVER_URL` = `https://<your-service>.onrender.com`
+4. Deploy. Then go back to Render and set `CLIENT_ORIGIN` to the Vercel URL.
+
+### 6. Play 🎉
+Open the Vercel link on your phone:
+- **Android (Chrome)**: "Install the app" button on the home screen, or menu ⋮ → Install.
+- **iPhone (Safari)**: Share ⬆ → "Add to Home Screen".
+
+Create a room and send the WhatsApp link to your friends.
+
+> On Render's free plan the server goes to sleep after 15 minutes without players. The first visit wakes it up (around 50 s, and the app shows "Waking up the server…"). Games in progress are saved in Neon and resumed after it wakes up.

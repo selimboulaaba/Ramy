@@ -1,0 +1,151 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { io, type Socket } from 'socket.io-client';
+import { type Me, type Prefs, SERVER_URL, api, getToken, setToken } from './api';
+import { DEFAULT_PREFS } from './themes';
+import { type T, translator } from './i18n';
+import { setSoundEnabled, setVolume } from './sound';
+import { onMediaChange } from './compat';
+
+interface Session {
+  user: Me | null;
+  loading: boolean;
+  waking: boolean;
+  online: boolean;
+  activeRoom: string | null;
+  socket: Socket | null;
+  prefs: Prefs;
+  t: T;
+  login: (token: string, user: Me) => void;
+  logout: () => Promise<void>;
+  setUser: (u: Me) => void;
+  updatePrefs: (p: Partial<Prefs>) => void;
+  refresh: () => Promise<void>;
+}
+
+const Ctx = createContext<Session>(null!);
+export const useSession = () => useContext(Ctx);
+
+export function SessionProvider({ children }: { children: ReactNode }) {
+  const [user, setUser] = useState<Me | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [waking, setWaking] = useState(false);
+  const [online, setOnline] = useState(true);
+  const [activeRoom, setActiveRoom] = useState<string | null>(null);
+  const [socket, setSocket] = useState<Socket | null>(null);
+  const [guestPrefs, setGuestPrefs] = useState<Partial<Prefs>>({});
+  const saveTimer = useRef<ReturnType<typeof setTimeout>>();
+
+  const prefs = useMemo<Prefs>(() => ({ ...DEFAULT_PREFS, ...(user?.prefs ?? {}), ...guestPrefs }), [user, guestPrefs]);
+  const t = useMemo(() => translator(prefs.lang), [prefs.lang]);
+  useEffect(() => {
+    setSoundEnabled(prefs.sound);
+  }, [prefs.sound]);
+  useEffect(() => {
+    setVolume(prefs.volume);
+  }, [prefs.volume]);
+
+  // tell the server whether the app is in the foreground (no notification needed then)
+  useEffect(() => {
+    if (!socket) return;
+    const send = () => socket.emit('presence', document.visibilityState === 'visible');
+    send();
+    socket.on('connect', send);
+    document.addEventListener('visibilitychange', send);
+    return () => {
+      socket.off('connect', send);
+      document.removeEventListener('visibilitychange', send);
+    };
+  }, [socket]);
+  useEffect(() => {
+    document.documentElement.lang = prefs.lang === 'en' ? 'en' : 'fr';
+  }, [prefs.lang]);
+
+  // Light / dark: follow the phone unless the player picked one
+  useEffect(() => {
+    const root = document.documentElement;
+    if (prefs.mode === 'auto') root.removeAttribute('data-theme');
+    else root.setAttribute('data-theme', prefs.mode);
+    const apply = () => {
+      const dark = prefs.mode === 'dark' || (prefs.mode === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+      document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#0c1424' : '#0b4f8a');
+    };
+    apply();
+    return onMediaChange(matchMedia('(prefers-color-scheme: dark)'), apply);
+  }, [prefs.mode]);
+
+  const refresh = useCallback(async () => {
+    if (!getToken()) return;
+    const r = await api<{ user: Me; activeRoom: string | null }>('/api/me');
+    setUser(r.user);
+    setActiveRoom(r.activeRoom);
+  }, []);
+
+  // Wake the (possibly sleeping) Render server as soon as the app opens
+  useEffect(() => {
+    const slow = setTimeout(() => setWaking(true), 1500);
+    const ping = async (): Promise<void> => {
+      try {
+        const r = await fetch(`${SERVER_URL}/health`);
+        if (!r.ok) throw new Error();
+      } catch {
+        await new Promise((res) => setTimeout(res, 2500));
+        return ping();
+      }
+    };
+    ping().then(async () => {
+      clearTimeout(slow);
+      setWaking(false);
+      try {
+        await refresh();
+      } catch (e: any) {
+        if (e?.status === 401) setToken(null);
+      }
+      setLoading(false);
+    });
+    return () => clearTimeout(slow);
+  }, [refresh]);
+
+  // One socket per logged-in user
+  useEffect(() => {
+    if (!user) return;
+    const s = io(SERVER_URL, { auth: { token: getToken() }, transports: ['websocket', 'polling'] });
+    s.on('connect', () => setOnline(true));
+    s.on('disconnect', () => setOnline(false));
+    s.on('connect_error', () => setOnline(false));
+    setSocket(s);
+    return () => {
+      s.disconnect();
+      setSocket(null);
+    };
+    // reconnect when the identity or display name changes
+  }, [user?.id, user?.name, user?.avatarVer]);
+
+  const login = useCallback((token: string, u: Me) => {
+    setToken(token);
+    setGuestPrefs({});
+    setUser(u);
+  }, []);
+
+  const logout = useCallback(async () => {
+    await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    setToken(null);
+    setUser(null);
+    setActiveRoom(null);
+  }, []);
+
+  const updatePrefs = useCallback(
+    (p: Partial<Prefs>) => {
+      if (!user) return setGuestPrefs((g) => ({ ...g, ...p }));
+      const next = { ...user, prefs: { ...user.prefs, ...p } };
+      setUser(next);
+      clearTimeout(saveTimer.current);
+      saveTimer.current = setTimeout(() => {
+        api('/api/me', { method: 'PATCH', body: { prefs: next.prefs } }).catch(() => {});
+      }, 500);
+    },
+    [user],
+  );
+
+  const value: Session = { user, loading, waking, online, activeRoom, socket, prefs, t, login, logout, setUser, updatePrefs, refresh };
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+}

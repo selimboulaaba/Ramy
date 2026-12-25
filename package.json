@@ -1,0 +1,14 @@
+{
+  "name": "ramy",
+  "private": true,
+  "type": "module",
+  "workspaces": ["packages/*", "apps/*"],
+  "scripts": {
+    "dev": "npm run dev -w @ramy/server & npm run dev -w @ramy/web",
+    "dev:server": "npm run dev -w @ramy/server",
+    "dev:web": "npm run dev -w @ramy/web",
+    "test": "npm test -w @ramy/engine",
+    "build": "npm run build -w @ramy/server && npm run build -w @ramy/web"
+  },
+  "engines": { "node": ">=20" }
+}

@@ -1,0 +1,25 @@
+# Render Blueprint — free web service for the game server (Socket.IO)
+services:
+  - type: web
+    name: ramy-server
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: npm ci --include=dev && npm run build -w @ramy/server
+    startCommand: npm start -w @ramy/server
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: DATABASE_URL # Neon connection string
+        sync: false
+      - key: CLIENT_ORIGIN # your Vercel URL, e.g. https://ramy-tounsi.vercel.app
+        sync: false
+      - key: SECRET
+        generateValue: true
+      - key: EMAIL_PROVIDER
+        value: brevo
+      - key: BREVO_API_KEY
+        sync: false
+      - key: EMAIL_FROM # e.g. Ramy Tounsi <you@gmail.com> (must be a verified Brevo sender)
+        sync: false

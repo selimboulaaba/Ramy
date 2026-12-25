@@ -1,0 +1,208 @@
+import { describe, expect, it } from 'vitest';
+import {
+  type Card, type GameState, type Suit, analyzeMeld, applyAction, botStep, createDecks, createGame,
+  findOpening, findGoOut, sanitizeSettings, viewFor, RamyError,
+} from '../src';
+
+const c = (code: string, deck: 0 | 1 = 0): Card => {
+  if (code === '*') return { id: `${deck}X${Math.random()}`, deck, suit: null, rank: 0 };
+  const suit = code.slice(-1) as Suit;
+  const r = code.slice(0, -1);
+  const rank = r === 'A' ? 1 : r === 'J' ? 11 : r === 'Q' ? 12 : r === 'K' ? 13 : Number(r);
+  return { id: `${deck}${suit}${rank}`, deck, suit, rank };
+};
+
+function seeded(seed: number) {
+  return () => {
+    seed = (seed * 1664525 + 1013904223) % 4294967296;
+    return seed / 4294967296;
+  };
+}
+
+describe('deck', () => {
+  it('has 108 cards with 4 jokers and unique ids', () => {
+    const d = createDecks();
+    expect(d).toHaveLength(108);
+    expect(d.filter((x) => x.rank === 0)).toHaveLength(4);
+    expect(new Set(d.map((x) => x.id)).size).toBe(108);
+  });
+});
+
+describe('melds', () => {
+  it('accepts sets of different suits', () => {
+    expect(analyzeMeld([c('7H'), c('7S'), c('7D')], 1)?.points).toBe(21);
+    expect(analyzeMeld([c('AH'), c('AS'), c('AD'), c('AC')], 1)?.points).toBe(44);
+  });
+  it('rejects sets with repeated suit or 5 cards', () => {
+    expect(analyzeMeld([c('7H'), c('7H', 1), c('7D')], 1)).toBeNull();
+    expect(analyzeMeld([c('7H'), c('7S'), c('7D'), c('7C'), c('*')], 1)).toBeNull();
+  });
+  it('accepts runs with ace low or high but not wrapping', () => {
+    expect(analyzeMeld([c('AH'), c('2H'), c('3H')], 1)?.points).toBe(6);
+    expect(analyzeMeld([c('QH'), c('KH'), c('AH')], 1)?.points).toBe(31);
+    expect(analyzeMeld([c('KH'), c('AH'), c('2H')], 1)).toBeNull();
+  });
+  it('uses jokers to fill gaps and limits them', () => {
+    const m = analyzeMeld([c('5S'), c('*'), c('7S')], 1)!;
+    expect(m.type).toBe('run');
+    expect(m.cards.map((x) => x.rank)).toEqual([5, 6, 7]);
+    expect(analyzeMeld([c('5S'), c('*'), c('*', 1), c('8S')], 1)).toBeNull();
+    expect(analyzeMeld([c('5S'), c('*'), c('*', 1), c('8S')], 2)).not.toBeNull();
+    expect(analyzeMeld([c('5S'), c('*'), c('*', 1)], 2)).toBeNull();
+  });
+});
+
+describe('settings', () => {
+  it('forces point targets to end in 1', () => {
+    expect(sanitizeSettings({ targetPoints: 500 }).targetPoints).toBe(501);
+    expect(sanitizeSettings({ targetPoints: 7001 }).targetPoints).toBe(7001);
+    expect(sanitizeSettings({ maxPlayers: 3, teams: true }).teams).toBe(false);
+  });
+});
+
+function rigged(hand: Card[], settings = {}): GameState {
+  const g = createGame(settings, [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }], seeded(1));
+  g.hands[0] = hand;
+  return g;
+}
+
+describe('opening', () => {
+  const hand = [c('10H'), c('JH'), c('QH'), c('KH'), c('KS'), c('KD'), c('KC'), c('2S'), c('9D'), c('4C'), c('5C'), c('8S'), c('3D'), c('AH')];
+  it('requires the minimum points', () => {
+    let g = rigged(hand);
+    g = applyAction(g, 0, { type: 'draw', from: 'stock' }, seeded(2));
+    expect(() => applyAction(g, 0, { type: 'meld', melds: [['0S13', '0D13', '0C13']] }, seeded(2))).toThrow(RamyError);
+    const opened = applyAction(g, 0, { type: 'meld', melds: [['0H10', '0H11', '0H12', '0H13', '0H1'], ['0S13', '0D13', '0C13']] }, seeded(2));
+    expect(opened.opened[0]).toBe(true);
+    expect(opened.melds).toHaveLength(2);
+  });
+  it('can require a run', () => {
+    let g = rigged([c('KS'), c('KD'), c('KC'), c('QS'), c('QD'), c('QC'), c('JS'), c('JD'), c('JC'), ...hand.slice(9)], { openingRun: 'run' });
+    g = applyAction(g, 0, { type: 'draw', from: 'stock' }, seeded(2));
+    try {
+      applyAction(g, 0, { type: 'meld', melds: [['0S13', '0D13', '0C13'], ['0S12', '0D12', '0C12'], ['0S11', '0D11', '0C11']] }, seeded(2));
+      expect.unreachable();
+    } catch (e) {
+      expect((e as RamyError).code).toBe('OPENING_NEEDS_RUN');
+    }
+  });
+  it('bot finds an opening', () => {
+    const plan = findOpening(hand, sanitizeSettings({}));
+    expect(plan?.points).toBeGreaterThanOrEqual(71);
+  });
+});
+
+describe('scoring', () => {
+  const goOut = (g: GameState) => {
+    g = applyAction(g, 0, { type: 'draw', from: 'stock' }, seeded(3));
+    g.hands[0] = [c('2S')];
+    return applyAction(g, 0, { type: 'discard', cardId: '0S2' }, seeded(3));
+  };
+  it('gives 100 to players who never opened and 0 to the winner', () => {
+    const g = rigged([c('2S')]);
+    g.opened[0] = true;
+    const end = goOut(g);
+    expect(['roundEnd', 'gameEnd']).toContain(end.phase);
+    expect(end.history[0]).toMatchObject({ winner: 0, rami: false, scores: [0, 100] });
+  });
+  it('counts the hand of players who opened (joker 25, ace 11, figures 10)', () => {
+    const g = rigged([c('2S')]);
+    g.opened = [true, true];
+    g.hands[1] = [c('*'), c('AH'), c('KD'), c('5C')];
+    expect(goOut(g).history[0].scores[1]).toBe(51);
+  });
+  it('doubles penalties when someone goes out in one go (rami)', () => {
+    let g = rigged([c('10H'), c('JH'), c('QH'), c('KH'), c('AH'), c('KS'), c('KD'), c('KC'), c('2S')]);
+    g = applyAction(g, 0, { type: 'draw', from: 'stock' }, seeded(3));
+    g.hands[0] = g.hands[0].filter((x) => x.id === '0S2' || x.id.startsWith('0H') || x.id.endsWith('13'));
+    g = applyAction(g, 0, { type: 'meld', melds: [['0H10', '0H11', '0H12', '0H13', '0H1'], ['0S13', '0D13', '0C13']] }, seeded(3));
+    g = applyAction(g, 0, { type: 'discard', cardId: '0S2' }, seeded(3));
+    expect(g.history[0]).toMatchObject({ rami: true, scores: [0, 200] });
+  });
+  it('lets 2v2 partners of the winner score 0', () => {
+    const g = createGame({ maxPlayers: 4, teams: true }, [0, 1, 2, 3].map((i) => ({ id: 'p' + i, name: 'P' + i })), seeded(9));
+    g.turn = 0;
+    g.opened[0] = true;
+    expect(goOut(g).history[0].scores).toEqual([0, 100, 0, 100]);
+  });
+});
+
+describe('must_use discard rule', () => {
+  it('forbids discarding while still holding the taken card', () => {
+    let g = rigged([c('2S'), c('9D'), c('4C')], { discardRule: 'must_use' });
+    g.discard = [c('KH', 1)];
+    g = applyAction(g, 0, { type: 'draw', from: 'discard' }, seeded(4));
+    expect(() => applyAction(g, 0, { type: 'discard', cardId: '0S2' }, seeded(4))).toThrow('MUST_USE_TAKEN');
+    g = applyAction(g, 0, { type: 'returnDiscard' }, seeded(4));
+    expect(g.phase).toBe('draw');
+    expect(() => applyAction(g, 0, { type: 'draw', from: 'discard' }, seeded(4))).toThrow();
+  });
+});
+
+describe('full games with bots', () => {
+  for (const [players, teams] of [[2, false], [3, false], [4, true]] as const) {
+    it(`bots finish a ${players}-player game${teams ? ' in teams' : ''}`, () => {
+      const rng = seeded(players * 7 + 1);
+      let g = createGame(
+        { maxPlayers: players, teams, endMode: 'rounds', rounds: 2 },
+        Array.from({ length: players }, (_, i) => ({ id: `p${i}`, name: `P${i}`, isBot: true })),
+        rng,
+      );
+      let steps = 0;
+      while (g.phase !== 'gameEnd' && steps < 20000) {
+        if (g.phase === 'roundEnd') {
+          g = startNext(g, rng);
+          continue;
+        }
+        g = applyAction(g, g.turn, botStep(g, g.turn), rng);
+        steps++;
+      }
+      expect(g.phase).toBe('gameEnd');
+      expect(g.history).toHaveLength(2);
+      expect(g.winners!.length).toBeGreaterThan(0);
+      const v = viewFor(g, 0);
+      expect(v.players).toHaveLength(players);
+    });
+  }
+});
+
+import { startNextRound } from '../src';
+const startNext = (g: GameState, rng: () => number) => startNextRound(g, rng);
+
+describe('playable card cannot be thrown', () => {
+  it('refuses to discard a card that fits a meld on the table, unless nothing else can go', () => {
+    let g = rigged([c('8H'), c('2S'), c('KD')]);
+    g.melds = [{ id: 'm1', owner: 1, type: 'run', cards: [5, 6, 7].map((r) => ({ card: c(`${r}H`, 1), rank: r, suit: 'H' as const })) }];
+    g.opened[1] = true;
+    g = applyAction(g, 0, { type: 'draw', from: 'stock' }, seeded(5));
+    expect(() => applyAction(g, 0, { type: 'discard', cardId: '0H8' }, seeded(5))).toThrow('CARD_IS_PLAYABLE');
+    expect(applyAction(g, 0, { type: 'discard', cardId: '0S2' }, seeded(5)).discard.at(-1)!.id).toBe('0S2');
+    // when every card fits, any can go
+    g.hands[0] = [c('8H'), c('4H')];
+    expect(applyAction(g, 0, { type: 'discard', cardId: '0H8' }, seeded(5)).hands[0]).toHaveLength(1);
+  });
+});
+
+describe('going out without the opening minimum', () => {
+  it('lets a player who never opened finish when every card fits', () => {
+    let g = rigged([c('8H'), c('9H'), c('2S'), c('2D'), c('2C'), c('KD')]);
+    g.melds = [{ id: 'm1', owner: 1, type: 'run', cards: [5, 6, 7].map((r) => ({ card: c(`${r}H`, 1), rank: r, suit: 'H' as const })) }];
+    g.opened[1] = true;
+    g = applyAction(g, 0, { type: 'draw', from: 'stock' }, seeded(6));
+    g.hands[0] = [c('8H'), c('9H'), c('2S'), c('2D'), c('2C'), c('KD')];
+    const plan = findGoOut(g, 0)!;
+    expect(plan).not.toBeNull();
+    expect(plan.discardId).toBe('0D13');
+    const end = applyAction(g, 0, plan, seeded(6));
+    expect(end.history[0]).toMatchObject({ winner: 0, rami: true });
+    expect(end.melds.find((m) => m.id === 'm1')!.cards).toHaveLength(5);
+  });
+  it('refuses when a card would be left over', () => {
+    let g = rigged([c('8H'), c('KS'), c('KD')]);
+    g.melds = [{ id: 'm1', owner: 1, type: 'run', cards: [5, 6, 7].map((r) => ({ card: c(`${r}H`, 1), rank: r, suit: 'H' as const })) }];
+    g = applyAction(g, 0, { type: 'draw', from: 'stock' }, seeded(6));
+    g.hands[0] = [c('8H'), c('KS'), c('2D')];
+    expect(findGoOut(g, 0)).toBeNull();
+    expect(() => applyAction(g, 0, { type: 'goOut', melds: [], layoffs: [{ meldId: 'm1', cardIds: ['0H8'] }], discardId: '0S13' }, seeded(6))).toThrow('CANNOT_GO_OUT');
+  });
+});
