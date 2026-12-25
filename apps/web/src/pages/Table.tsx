@@ -868,8 +868,7 @@ function RoundEnd({ view, room, onLeave, secsLeft }: { view: GameView; room: Roo
 function Scores({ view, room, onClose }: { view: GameView; room: RoomPayload; onClose: () => void }) {
   const { t } = useSession();
   return (
-    <Modal onClose={onClose} className="wide">
-      <h3 className="row"><Icon name="trophy" /> {t('scores')}</h3>
+    <Modal onClose={onClose} className="wide" title={t('scores')}>
       <Standings view={view} room={room} />
       {view.history.length > 0 && <RoundTable view={view} />}
     </Modal>

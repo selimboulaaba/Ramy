@@ -162,7 +162,7 @@ export function Profile() {
       {cropFile && <AvatarCropper file={cropFile} onCancel={() => setCropFile(null)} onSave={uploadAvatar} />}
 
       {linkCode && (
-        <Modal onClose={() => setLinkCode(null)}>
+        <Modal onClose={() => setLinkCode(null)} title={t('linkDevice')}>
           <p className="center">{t('linkDeviceHint')}</p>
           <p className="link-code">{linkCode}</p>
           <p className="muted small center">10 min</p>

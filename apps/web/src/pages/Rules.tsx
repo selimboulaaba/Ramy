@@ -30,17 +30,17 @@ const RULES = {
   ],
 };
 
+/** The rules read as the flow of a game, so each step is numbered. */
 export function Rules() {
-  const { prefs, t } = useSession();
+  const { prefs } = useSession();
   return (
-    <div className="rules">
-      <h2>{t('howToPlay')}</h2>
+    <ol className="rules">
       {RULES[prefs.lang].map(([title, body]) => (
-        <section key={title}>
-          <h3>{title}</h3>
+        <li key={title}>
+          <h3>{title.replace(/^\S+\s+/, '')}</h3>
           <p>{body}</p>
-        </section>
+        </li>
       ))}
-    </div>
+    </ol>
   );
 }

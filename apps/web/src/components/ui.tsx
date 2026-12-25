@@ -18,14 +18,34 @@ export function Avatar({ id, name, ver, size = 44, bot }: { id: string | null; n
   );
 }
 
-export function Modal({ children, onClose, className = '' }: { children: ReactNode; onClose?: () => void; className?: string }) {
+/** Keeps the page behind an overlay still, and closes the overlay on Escape. */
+export function useOverlay(onClose?: () => void) {
+  useEffect(() => {
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose?.();
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prev;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [onClose]);
+}
+
+export function Modal({ children, onClose, title, className = '' }: { children: ReactNode; onClose?: () => void; title?: ReactNode; className?: string }) {
+  useOverlay(onClose);
   return (
     <div className="modal-bg" onClick={onClose}>
-      <div className={`modal ${className}`} onClick={(e) => e.stopPropagation()}>
-        {onClose && (
-          <button className="modal-x" onClick={onClose} aria-label="close">
-            <Icon name="close" size={18} />
-          </button>
+      <div className={`modal ${className}`} role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+        {(title || onClose) && (
+          <div className={`modal-head ${title ? '' : 'bare'}`}>
+            {title && <h2 className="modal-title">{title}</h2>}
+            {onClose && (
+              <button className="modal-x" onClick={onClose} aria-label="close">
+                <Icon name="close" size={18} />
+              </button>
+            )}
+          </div>
         )}
         {children}
       </div>

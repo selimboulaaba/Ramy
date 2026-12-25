@@ -115,12 +115,13 @@ export function Lobby({ room, chat, onLeave, voice }: { room: RoomPayload; chat:
       <section className="panel lobby-chat">
         <h3>{t('chat')}</h3>
         <div className="chat-log">
+          {chat.length === 0 && <p className="muted small chat-empty">{t('chatEmpty')}</p>}
           {chat.slice(-8).map((m) => (
             <div key={m.id} className="chat-line"><b>{m.name}:</b> {m.text}</div>
           ))}
         </div>
         <div className="row">
-          <input className="input" value={msg} maxLength={200} onChange={(e) => setMsg(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && sendChat()} />
+          <input className="input" value={msg} maxLength={200} placeholder={t('chatPlaceholder')} aria-label={t('chat')} onChange={(e) => setMsg(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && sendChat()} />
           <button className="btn secondary" onClick={sendChat}>{t('send')}</button>
         </div>
       </section>
@@ -128,9 +129,8 @@ export function Lobby({ room, chat, onLeave, voice }: { room: RoomPayload; chat:
       <button className="btn danger ghost" onClick={onLeave}>{t('leave')}</button>
 
       {qr && (
-        <Modal onClose={() => setQr(false)}>
+        <Modal onClose={() => setQr(false)} title={t('qrInvite')}>
           <div className="qr-sheet">
-            <h3>{t('qrInvite')}</h3>
             <QrCode text={link} />
             <div className="room-code small-code">{room.code}</div>
             <p className="muted center">{t('qrHint')}</p>

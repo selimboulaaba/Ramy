@@ -48,6 +48,7 @@ const PATHS = {
   group: 'M4 6h5v12H4zM10.5 6h4v12h-4zM16 6h4v12h-4z',
   flag: 'M6 21V4M6 4h11l-2.5 4L17 12H6',
   award: 'M12 14a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM8.5 13l-1.5 7.5 5-2.5 5 2.5-1.5-7.5',
+  chevron: 'M9.5 6l6 6-6 6',
 } as const;
 
 export type IconName = keyof typeof PATHS;

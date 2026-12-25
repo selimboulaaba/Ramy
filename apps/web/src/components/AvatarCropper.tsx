@@ -96,8 +96,7 @@ export function AvatarCropper({ file, onCancel, onSave }: { file: File; onCancel
   };
 
   return (
-    <Modal onClose={onCancel} className="cropper-modal">
-      <h3 className="cropper-title">{t('cropTitle')}</h3>
+    <Modal onClose={onCancel} className="cropper-modal" title={t('cropTitle')}>
       <div
         ref={stageRef}
         className="crop-stage"
