@@ -75,6 +75,26 @@ export interface GameState {
   eventSeq: number;
   /** Winning seats once the game is over. */
   winners: number[] | null;
+  /**
+   * Public memory of the round, per seat: cards picked up from the discard pile (still kept) and cards thrown
+   * away. Bots read it to guess what their neighbours collect. Missing in states saved before it existed.
+   */
+  seen?: Seen;
+}
+
+export interface Seen {
+  took: Card[][];
+  threw: Card[][];
+}
+
+const emptySeen = (n: number): Seen => ({ took: Array.from({ length: n }, () => []), threw: Array.from({ length: n }, () => []) });
+
+/** The round's public memory, empty for states saved before it was tracked. */
+export const seenOf = (state: GameState): Seen => state.seen ?? emptySeen(state.players.length);
+
+function remember(state: GameState, seat: number, kind: keyof Seen, card: Card) {
+  state.seen ??= emptySeen(state.players.length);
+  (state.seen[kind][seat] ??= []).push(card);
 }
 
 export type Action =
@@ -142,6 +162,7 @@ export function createGame(settingsIn: Partial<GameSettings>, players: PlayerInf
     events: [],
     eventSeq: 0,
     winners: null,
+    seen: emptySeen(players.length),
   };
   return startNextRound(state, rng);
 }
@@ -167,6 +188,7 @@ export function startNextRound(prev: GameState, rng: Rng): GameState {
   state.turn = state.starter;
   state.turnNo = 1;
   state.phase = 'draw';
+  state.seen = emptySeen(n);
   resetTurn(state);
   pushEvent(state, { seat: state.starter, kind: 'round_start' });
   return state;
@@ -210,6 +232,7 @@ export function applyAction(prev: GameState, seat: number, action: Action, rng: 
         const card = state.discard.pop()!;
         hand.push(card);
         state.took = card.id;
+        remember(state, seat, 'took', card);
         pushEvent(state, { seat, kind: 'draw_discard', cards: [card] });
       } else {
         if (!state.stock.length) {
@@ -235,6 +258,9 @@ export function applyAction(prev: GameState, seat: number, action: Action, rng: 
       state.took = null;
       state.discardBlocked = true;
       state.phase = 'draw';
+      const kept = state.seen?.took[seat];
+      const i = kept ? kept.findIndex((c) => c.id === card.id) : -1;
+      if (i >= 0) kept!.splice(i, 1);
       pushEvent(state, { seat, kind: 'return_discard', cards: [card] });
       return state;
     }
@@ -317,6 +343,7 @@ export function applyAction(prev: GameState, seat: number, action: Action, rng: 
       if (!discardableCards(state, seat).some((c) => c.id === card.id)) throw new RamyError('CARD_IS_PLAYABLE');
       state.hands[seat] = removeFromHand(hand, [card.id]);
       state.discard.push(card);
+      remember(state, seat, 'threw', card);
       pushEvent(state, { seat, kind: 'discard', cards: [card] });
       if (!state.hands[seat].length) return endRound(state, seat);
       state.turn = (state.turn + 1) % state.players.length;
@@ -356,6 +383,7 @@ export function applyAction(prev: GameState, seat: number, action: Action, rng: 
       if (action.discardId) {
         const last = byId.get(action.discardId)!;
         state.discard.push(last);
+        remember(state, seat, 'threw', last);
         pushEvent(state, { seat, kind: 'discard', cards: [last] });
       }
       return endRound(state, seat);

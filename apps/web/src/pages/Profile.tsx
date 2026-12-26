@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { type Me, ApiError, api } from '../lib/api';
 import { useSession } from '../lib/session';
-import { Avatar, Modal, ZelligeBand, toast } from '../components/ui';
+import { Avatar, Button, EmptyState, FilePicker, LinkButton, Modal, PageHeader, Panel, Pressable, Spinner, TextInput, ZelligeBand, confirmDialog, toast } from '../components/ui';
 import { Appearance } from '../components/Appearance';
 import { Icon } from '../components/Icon';
 import { AchievementGrid } from '../components/Achievements';
@@ -23,7 +23,6 @@ export function Profile() {
   const [name, setName] = useState(user!.name);
   const [linkCode, setLinkCode] = useState<string | null>(null);
   const [games, setGames] = useState<GameRow[] | null>(null);
-  const fileRef = useRef<HTMLInputElement>(null);
   const [cropFile, setCropFile] = useState<File | null>(null);
 
   useEffect(() => {
@@ -42,10 +41,6 @@ export function Profile() {
     }
   };
 
-  const onFile = (f: File | undefined) => {
-    if (f) setCropFile(f);
-    if (fileRef.current) fileRef.current.value = '';
-  };
 
   const uploadAvatar = async (dataUrl: string) => {
     try {
@@ -76,62 +71,57 @@ export function Profile() {
 
   return (
     <div className="page profile">
-      <header className="page-head">
-        <Link to="/" className="back" aria-label={t('back')}>
-          <Icon name="back" />
-        </Link>
-        <h2>{t('profileTitle')}</h2>
-      </header>
+      <PageHeader title={t('profileTitle')} back="/" backLabel={t('back')} />
       <ZelligeBand />
 
       <section className="panel profile-top">
-        <button className="avatar-edit" onClick={() => fileRef.current?.click()} aria-label={t('changePhoto')}>
-          <Avatar id={user!.id} name={user!.name} ver={user!.avatarVer} size={88} />
-          <span className="avatar-badge">
-            <Icon name="camera" size={16} />
-          </span>
-        </button>
-        <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => onFile(e.target.files?.[0])} />
+        <FilePicker accept="image/*" onPick={setCropFile}>
+          {(open) => (
+            <Pressable className="avatar-edit" onClick={open} aria-label={t('changePhoto')}>
+              <Avatar id={user!.id} name={user!.name} ver={user!.avatarVer} size={88} />
+              <span className="avatar-badge">
+                <Icon name="camera" size={16} />
+              </span>
+            </Pressable>
+          )}
+        </FilePicker>
         <div className="stack grow">
           <label className="label" htmlFor="name">{t('name')}</label>
           <div className="row nowrap">
-            <input id="name" className="input" maxLength={16} value={name} onChange={(e) => setName(e.target.value)} />
-            <button className="btn primary" disabled={!name.trim() || name === user!.name} onClick={saveName}>
+            <TextInput id="name" maxLength={16} value={name} onValue={setName} onKeyDown={(e) => e.key === 'Enter' && name.trim() && name !== user!.name && saveName()} />
+            <Button disabled={!name.trim() || name === user!.name} onClick={saveName}>
               {t('save')}
-            </button>
+            </Button>
           </div>
           <div className="muted small">{user!.email}</div>
           {user!.avatarVer > 0 && (
-            <button className="link-btn left" onClick={removePhoto}>
+            <LinkButton align="left" onClick={removePhoto}>
               {t('removePhoto')}
-            </button>
+            </LinkButton>
           )}
         </div>
       </section>
 
-      <section className="panel">
-        <h3>{t('stats')}</h3>
+      <Panel title={t('stats')}>
         <div className="stats">
           <div><b>{s.played}</b><span>{t('played')}</span></div>
           <div><b>{s.won}</b><span>{t('won')}</span></div>
           <div><b>{s.roundsWon}</b><span>{t('roundsWon')}</span></div>
           <div><b>{s.ramis}</b><span>{t('ramis')}</span></div>
         </div>
-      </section>
+      </Panel>
 
-      <section className="panel">
-        <h3>{t('achievementsTitle')}</h3>
+      <Panel title={t('achievementsTitle')}>
         <AchievementGrid />
-      </section>
+      </Panel>
 
-      <section className="panel">
-        <h3>{t('appearance')}</h3>
+      <Panel title={t('appearance')}>
         <Appearance />
-      </section>
+      </Panel>
 
-      <section className="panel">
-        <h3>{t('history')}</h3>
-        {games?.length === 0 && <p className="muted">{t('noGames')}</p>}
+      <Panel title={t('history')}>
+        {games === null && <Spinner />}
+        {games?.length === 0 && <EmptyState icon="cards">{t('noGames')}</EmptyState>}
         <ul className="history">
           {games?.map((g) => (
             <li key={g.id}>
@@ -141,23 +131,25 @@ export function Profile() {
             </li>
           ))}
         </ul>
-      </section>
+      </Panel>
 
-      <section className="panel">
-        <h3>{t('devices')}</h3>
-        <button className="btn secondary" onClick={makeLinkCode}>
-          <Icon name="phone" /> {t('linkDevice')}
-        </button>
-        <button
-          className="btn danger ghost"
+      <Panel title={t('devices')}>
+        <Button variant="secondary" icon="phone" onClick={makeLinkCode}>
+          {t('linkDevice')}
+        </Button>
+        <Button
+          variant="dangerGhost"
+          icon="logout"
           onClick={async () => {
+            const ok = await confirmDialog({ title: t('logout'), message: t('logoutConfirm'), confirmLabel: t('logout'), cancelLabel: t('cancel'), tone: 'danger', icon: 'logout' });
+            if (!ok) return;
             await logout();
             navigate('/');
           }}
         >
-          <Icon name="logout" /> {t('logout')}
-        </button>
-      </section>
+          {t('logout')}
+        </Button>
+      </Panel>
 
       {cropFile && <AvatarCropper file={cropFile} onCancel={() => setCropFile(null)} onSave={uploadAvatar} />}
 

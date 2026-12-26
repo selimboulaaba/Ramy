@@ -18,6 +18,8 @@ export interface User {
   games_won: number;
   rounds_won: number;
   ramis: number;
+  rating: number;
+  rated_games: number;
 }
 
 export const publicUser = (u: User) => ({
@@ -26,7 +28,7 @@ export const publicUser = (u: User) => ({
   name: u.name,
   prefs: u.prefs ?? {},
   avatarVer: u.avatar_ver,
-  stats: { played: u.games_played, won: u.games_won, roundsWon: u.rounds_won, ramis: u.ramis },
+  stats: { played: u.games_played, won: u.games_won, roundsWon: u.rounds_won, ramis: u.ramis, rating: u.rating ?? 1000, ratedGames: u.rated_games ?? 0 },
 });
 
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');

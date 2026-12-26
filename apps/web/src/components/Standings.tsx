@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { GameView, RoundResult, ScoreReason } from '@ramy/engine';
 import { useSession } from '../lib/session';
 import { Card } from './Card';
-import { Avatar } from './ui';
+import { Avatar, LinkButton } from './ui';
 import { Icon } from './Icon';
 import type { RoomPayload } from '../pages/Room';
 
@@ -125,9 +125,9 @@ export function Standings({ view, room, showHands = false }: { view: GameView; r
         })}
       </ol>
       {last && last.hands.some((h) => h.length) && (
-        <button className="link-btn" onClick={() => setHandsOpen((o) => !o)}>
+        <LinkButton onClick={() => setHandsOpen((o) => !o)}>
           {handsOpen ? t('hideCards') : t('showCards')}
-        </button>
+        </LinkButton>
       )}
     </div>
   );

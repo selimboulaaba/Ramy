@@ -25,3 +25,9 @@ services:
         sync: false
       - key: EMAIL_FROM # display name, e.g. Ramy Tounsi <you@gmail.com>
         value: Ramy Tounsi <no-reply@gmail.com>
+      - key: TURN_URLS # voice chat relay (recommended): e.g. ExpressTURN free plan, comma-separated turn: URLs
+        sync: false
+      - key: TURN_USERNAME
+        sync: false
+      - key: TURN_CREDENTIAL
+        sync: false

@@ -1,16 +1,18 @@
 import { useEffect, useState } from 'react';
 import type { GameSettings } from '@ramy/engine';
 import { useSession } from '../lib/session';
-import { Segmented, Toggle } from './ui';
+import { Chip, Segmented, SettingRow, TextInput, Toggle } from './ui';
 
 const TARGETS = [101, 301, 501, 1001, 2001, 7001];
 const ROUNDS = [1, 3, 5, 7, 10];
 
-export function SettingsForm({ settings, editable, seated, onChange }: {
+export function SettingsForm({ settings, editable, seated, onChange, hide = [] }: {
   settings: GameSettings;
   editable: boolean;
   seated: number;
   onChange: (s: Partial<GameSettings>) => void;
+  /** rows that don't apply here (e.g. no timer or teams in a solo game) */
+  hide?: ('timer' | 'teams')[];
 }) {
   const { t } = useSession();
   const [custom, setCustom] = useState(String(settings.targetPoints));
@@ -26,27 +28,23 @@ export function SettingsForm({ settings, editable, seated, onChange }: {
 
   return (
     <div className="settings">
-      <div className="setting">
-        <span>{t('players')}</span>
+      <SettingRow label={t('players')}>
         <Segmented
           disabled={d}
           value={settings.maxPlayers}
           onChange={(v) => onChange({ maxPlayers: v })}
           options={([2, 3, 4] as const).filter((n) => n >= seated).map((n) => ({ value: n, label: n }))}
         />
-      </div>
-      {settings.maxPlayers === 4 && (
-        <div className="setting">
-          <span>{t('teams')}</span>
-          <Toggle disabled={d} value={settings.teams} onChange={(v) => onChange({ teams: v })} />
-        </div>
+      </SettingRow>
+      {settings.maxPlayers === 4 && !hide.includes('teams') && (
+        <SettingRow label={t('teams')}>
+          <Toggle label={t('teams')} disabled={d} value={settings.teams} onChange={(v) => onChange({ teams: v })} />
+        </SettingRow>
       )}
-      <div className="setting">
-        <span>{t('opening')}</span>
+      <SettingRow label={t('opening')}>
         <Segmented disabled={d} value={settings.openingPoints} onChange={(v) => onChange({ openingPoints: v })} options={[{ value: 51, label: '51' }, { value: 71, label: '71' }]} />
-      </div>
-      <div className="setting col">
-        <span>{t('openingRun')}</span>
+      </SettingRow>
+      <SettingRow stacked label={t('openingRun')}>
         <Segmented
           disabled={d}
           value={settings.openingRun}
@@ -57,9 +55,8 @@ export function SettingsForm({ settings, editable, seated, onChange }: {
             { value: 'clean_run', label: t('runClean') },
           ]}
         />
-      </div>
-      <div className="setting col">
-        <span>{t('discardRule')}</span>
+      </SettingRow>
+      <SettingRow stacked label={t('discardRule')}>
         <Segmented
           disabled={d}
           value={settings.discardRule}
@@ -70,56 +67,50 @@ export function SettingsForm({ settings, editable, seated, onChange }: {
             { value: 'must_use', label: t('discardMustUse') },
           ]}
         />
-      </div>
-      <div className="setting">
-        <span>{t('jokersPerMeld')}</span>
+      </SettingRow>
+      <SettingRow label={t('jokersPerMeld')}>
         <Segmented disabled={d} value={settings.maxJokersPerMeld} onChange={(v) => onChange({ maxJokersPerMeld: v })} options={[{ value: 1, label: '1' }, { value: 2, label: '2' }]} />
-      </div>
-      <div className="setting col">
-        <span>{t('endMode')}</span>
+      </SettingRow>
+      <SettingRow stacked label={t('endMode')}>
         <Segmented disabled={d} value={settings.endMode} onChange={(v) => onChange({ endMode: v })} options={[{ value: 'points', label: t('byPoints') }, { value: 'rounds', label: t('byRounds') }]} />
-      </div>
+      </SettingRow>
       {settings.endMode === 'points' ? (
-        <div className="setting col">
-          <span>{t('target')}</span>
+        <SettingRow stacked label={t('target')}>
           <div className="chips">
             {TARGETS.map((n) => (
-              <button key={n} disabled={d} className={`chip ${settings.targetPoints === n ? 'on' : ''}`} onClick={() => onChange({ targetPoints: n })}>
+              <Chip key={n} disabled={d} active={settings.targetPoints === n} onClick={() => onChange({ targetPoints: n })}>
                 {n}
-              </button>
+              </Chip>
             ))}
-            <input
-              className="input tiny"
+            <TextInput
+              className="tiny"
               inputMode="numeric"
+              aria-label={t('target')}
               disabled={d}
               value={custom}
-              onChange={(e) => setCustom(e.target.value.replace(/\D/g, '').slice(0, 5))}
+              onValue={(v) => setCustom(v.replace(/\D/g, '').slice(0, 5))}
               onBlur={commitCustom}
               onKeyDown={(e) => e.key === 'Enter' && commitCustom()}
             />
           </div>
-        </div>
+        </SettingRow>
       ) : (
-        <div className="setting">
-          <span>{t('rounds')}</span>
+        <SettingRow label={t('rounds')}>
           <Segmented disabled={d} value={settings.rounds} onChange={(v) => onChange({ rounds: v })} options={ROUNDS.map((n) => ({ value: n, label: n }))} />
-        </div>
+        </SettingRow>
       )}
-      <div className="setting">
-        <span>{t('timer')}</span>
+      {!hide.includes('timer') && <SettingRow label={t('timer')}>
         <Segmented
           disabled={d}
           value={settings.turnSeconds}
           onChange={(v) => onChange({ turnSeconds: v })}
           options={[{ value: 0, label: t('off') }, { value: 30, label: '30s' }, { value: 60, label: '60s' }, { value: 90, label: '90s' }]}
         />
-      </div>
-      <div className="setting">
-        <span>{t('noPlayableDiscard')}</span>
-        <Toggle disabled={d} value={settings.noPlayableDiscard} onChange={(v) => onChange({ noPlayableDiscard: v })} />
-      </div>
-      <div className="setting col">
-        <span>{t('botLevel')}</span>
+      </SettingRow>}
+      <SettingRow label={t('noPlayableDiscard')}>
+        <Toggle label={t('noPlayableDiscard')} disabled={d} value={settings.noPlayableDiscard} onChange={(v) => onChange({ noPlayableDiscard: v })} />
+      </SettingRow>
+      <SettingRow stacked label={t('botLevel')}>
         <Segmented
           disabled={d}
           value={settings.botLevel}
@@ -130,11 +121,10 @@ export function SettingsForm({ settings, editable, seated, onChange }: {
             { value: 'hard', label: t('levelHard') },
           ]}
         />
-      </div>
-      <div className="setting">
-        <span>{t('doubleRami')}</span>
-        <Toggle disabled={d} value={settings.doubleOnRami} onChange={(v) => onChange({ doubleOnRami: v })} />
-      </div>
+      </SettingRow>
+      <SettingRow label={t('doubleRami')}>
+        <Toggle label={t('doubleRami')} disabled={d} value={settings.doubleOnRami} onChange={(v) => onChange({ doubleOnRami: v })} />
+      </SettingRow>
     </div>
   );
 }

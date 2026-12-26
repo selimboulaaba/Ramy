@@ -11,6 +11,25 @@ export interface Card {
 
 export type Rng = () => number;
 
+/**
+ * Deterministic RNG (mulberry32 seeded with a string hash). The same seed gives the same sequence on every
+ * device, so a deal and the bots' choices can be replayed exactly (daily deal, server-side verification).
+ */
+export function seededRng(seed: string): Rng {
+  let h = 1779033703 ^ seed.length;
+  for (let i = 0; i < seed.length; i++) {
+    h = Math.imul(h ^ seed.charCodeAt(i), 3432918353);
+    h = (h << 13) | (h >>> 19);
+  }
+  let a = h >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 export const isJoker = (c: Card) => c.rank === 0;
 
 /** Two 54-card decks (52 + 2 jokers each), 108 cards, 4 jokers. Each deck has its own back colour. */

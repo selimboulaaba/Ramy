@@ -4,8 +4,10 @@ import cors from 'cors';
 import { Server } from 'socket.io';
 import { connectDb } from './db.js';
 import { type AuthedRequest, type User, authRoutes, limited, publicUser, requireAuth, userFromToken } from './auth.js';
-import { RoomManager } from './rooms.js';
+import { DAILY_SETTINGS, RoomManager, dailyDay } from './rooms.js';
 import { Push } from './push.js';
+import { Friends } from './friends.js';
+import { voiceRoutes } from './voice.js';
 
 const PORT = Number(process.env.PORT ?? 3001);
 const origins = (process.env.CLIENT_ORIGIN ?? 'http://localhost:5173').split(',').map((s) => s.trim()).filter(Boolean);
@@ -24,15 +26,36 @@ const push = new Push(db);
 await push.init();
 const rooms = new RoomManager(io, db, push);
 await rooms.restore();
+const friends = new Friends(db, io, push, rooms);
 
 app.get('/health', (_req, res) => res.json({ ok: true, rooms: rooms.rooms.size }));
 app.use('/api/auth', authRoutes(db));
 
 const auth = requireAuth(db);
+app.use('/api/friends', friends.routes(auth));
+app.use('/api/voice', voiceRoutes(auth));
 
 app.get('/api/me', auth, async (req, res) => {
   const user = (req as AuthedRequest).user;
   res.json({ user: publicUser(user), activeRoom: rooms.activeRoomOf(user.id) });
+});
+
+// Open tables anyone can join
+app.get('/api/tables', auth, (_req, res) => res.json({ tables: rooms.publicTables() }));
+
+// Daily deal: today's standings, and whether I already played
+app.get('/api/daily', auth, async (req, res) => {
+  const user = (req as AuthedRequest).user;
+  const day = dailyDay();
+  const ranked = `select d.user_id, d.penalty, d.turns, d.won, d.rami, u.name, u.avatar_ver,
+      rank() over (order by d.penalty, d.turns)::int as rank
+    from daily_results d join users u on u.id = d.user_id where d.day = $1`;
+  const top = await db.query(`${ranked} order by rank limit 20`, [day]);
+  const [mine] = await db.query(`select * from (${ranked}) r where r.user_id = $2`, [day, user.id]);
+  const [{ count }] = await db.query<{ count: number }>('select count(*)::int as count from daily_results where day = $1', [day]);
+  const playing = [...rooms.rooms.values()].find((r) => r.kind === 'daily' && r.day === day && r.status === 'playing' && r.seats[0]?.userId === user.id);
+  const row = (r: any) => ({ id: r.user_id, name: r.name, avatarVer: r.avatar_ver, penalty: r.penalty, turns: r.turns, won: r.won, rami: r.rami, rank: r.rank });
+  res.json({ day, settings: DAILY_SETTINGS, players: count, top: top.map(row), mine: mine ? row(mine) : null, playing: playing?.code ?? null });
 });
 
 app.patch('/api/me', auth, async (req, res) => {
@@ -76,6 +99,13 @@ app.get('/api/avatar/:id', async (req, res) => {
 });
 
 app.get('/api/leaderboard', auth, async (req, res) => {
+  if (req.query.period === 'rating') {
+    const rows = await db.query(
+      `select id, name, avatar_ver as "avatarVer", games_played as played, games_won as won, ramis, rating, rated_games as "ratedGames"
+       from users where rated_games > 0 order by rating desc, rated_games desc limit 50`,
+    );
+    return res.json({ players: rows });
+  }
   if (req.query.period === 'week') {
     // Weekly league: 3 points per win, 1 per game played, since Monday
     const rows = await db.query(
@@ -143,6 +173,7 @@ io.on('connection', (socket) => {
     if (!current) return;
     const set = rooms.voice.get(current);
     if (set?.delete(user.id)) io.to(`room:${current}`).emit('voice:peers', [...set]);
+    if (set && !set.size) rooms.voice.delete(current);
   };
   const enter = (code: string) => {
     if (current && current !== code) {
@@ -151,6 +182,8 @@ io.on('connection', (socket) => {
     }
     current = code;
     socket.join(`room:${code}`);
+    // fresh voice peer list on every (re)entry: a reconnecting client compares it with its own state and re-joins voice
+    socket.emit('voice:peers', [...(rooms.voice.get(code) ?? [])]);
   };
 
   socket.on('presence', (visible: boolean) => {
@@ -158,16 +191,29 @@ io.on('connection', (socket) => {
   });
 
   socket.on('room:create', (settings, cb) => {
-    const r = rooms.create(user, settings ?? {});
+    const r = rooms.create(user, settings ?? {}, settings?.isPublic === true);
     enter(r.code);
     rooms.broadcast(r);
     ack(cb, { code: r.code });
   });
 
+  socket.on('daily:start', (cb) => {
+    (async () => {
+      const day = dailyDay();
+      const [done] = await db.query('select 1 from daily_results where day = $1 and user_id = $2', [day, user.id]);
+      if (done) return ack(cb, { error: 'DAILY_DONE' });
+      const r = rooms.createDaily(user, day);
+      enter(r.code);
+      rooms.broadcast(r);
+      ack(cb, { code: r.code });
+    })().catch(() => ack(cb, { error: 'ERROR' }));
+  });
+
   socket.on('room:join', (code: string, cb) => {
     const r = rooms.rooms.get(String(code ?? '').toUpperCase());
     if (!r) return ack(cb, { error: 'ROOM_NOT_FOUND' });
-    rooms.join(r, user);
+    const error = rooms.join(r, user);
+    if (error) return ack(cb, { error });
     enter(r.code);
     rooms.presence(r);
     ack(cb, { code: r.code, seat: rooms.seatOf(r, user.id) });
@@ -176,6 +222,7 @@ io.on('connection', (socket) => {
   socket.on('room:leave', () => {
     const r = room();
     if (!r) return;
+    leaveVoice();
     rooms.leave(r, user.id);
     socket.leave(`room:${r.code}`);
     current = null;
@@ -184,10 +231,19 @@ io.on('connection', (socket) => {
 
   socket.on('room:seat', (to: number) => { const r = room(); if (r) { rooms.moveSeat(r, user.id, Number(to)); rooms.broadcast(r); } });
   socket.on('room:settings', (s) => { const r = room(); if (r) { rooms.updateSettings(r, user.id, s ?? {}); rooms.broadcast(r); } });
+  socket.on('room:public', (on: boolean) => { const r = room(); if (r) { rooms.setPublic(r, user.id, on === true); rooms.broadcast(r); } });
   socket.on('room:addBot', (seat?: number) => { const r = room(); if (r) { rooms.addBot(r, user.id, seat); rooms.broadcast(r); } });
+  socket.on('room:host', (seat: number, cb) => {
+    const r = room();
+    if (!r) return ack(cb, { error: 'NO_ROOM' });
+    const error = rooms.makeHost(r, user.id, Number(seat));
+    if (!error) rooms.broadcast(r);
+    ack(cb, { error });
+  });
   socket.on('room:kick', (seat: number) => { const r = room(); if (r) { rooms.kick(r, user.id, Number(seat)); rooms.broadcast(r); } });
   socket.on('room:start', (cb) => { const r = room(); if (r) ack(cb, { error: rooms.start(r, user.id) }); });
   socket.on('room:ready', () => { const r = room(); if (r) rooms.markReady(r, user.id); });
+  socket.on('room:unready', () => { const r = room(); if (r) rooms.markUnready(r, user.id); });
   socket.on('room:rematch', () => { const r = room(); if (r) rooms.rematch(r, user.id); });
 
   socket.on('game:action', (action, cb) => {
@@ -202,6 +258,10 @@ io.on('connection', (socket) => {
     rooms.chat(r, user, text);
   });
 
+  socket.on('room:invite', async (friendId: string, cb) => {
+    ack(cb, { error: await friends.invite(user, current, String(friendId ?? '')).catch(() => 'ERROR') });
+  });
+
   socket.on('nudge', (cb) => {
     const r = room();
     if (!r) return;
@@ -209,20 +269,25 @@ io.on('connection', (socket) => {
   });
 
   // ---- voice chat: WebRTC mesh, the server only relays signalling messages ----
-  socket.on('voice:join', () => {
+  // The client re-sends voice:join by itself after a reconnect / server restart (it acks NO_ROOM until room:join is done).
+  socket.on('voice:join', (cb?: unknown) => {
     const r = room();
-    if (!r) return;
+    if (!r) return ack(cb, { error: 'NO_ROOM' });
     const set = rooms.voice.get(r.code) ?? new Set<string>();
     set.add(user.id);
     rooms.voice.set(r.code, set);
     io.to(`room:${r.code}`).emit('voice:peers', [...set]);
+    ack(cb, { peers: [...set] });
   });
   socket.on('voice:leave', leaveVoice);
+  // relayed only between sockets of the same room; payloads are SDP / ICE candidates (a few KB)
   socket.on('voice:signal', (msg: { to: string; data: unknown }) => {
     const r = room();
-    if (!r || typeof msg?.to !== 'string') return;
-    for (const s of io.sockets.sockets.values()) {
-      if (s.data.user?.id === msg.to && s.rooms.has(`room:${r.code}`)) s.emit('voice:signal', { from: user.id, data: msg.data });
+    if (!r || typeof msg?.to !== 'string' || !msg.data || typeof msg.data !== 'object' || msg.to === user.id) return;
+    if (JSON.stringify(msg.data).length > 32_000 || limited(`vsig:${user.id}`, 600, 10_000)) return;
+    for (const id of io.sockets.adapter.rooms.get(`room:${r.code}`) ?? []) {
+      const s = io.sockets.sockets.get(id);
+      if (s?.data.user?.id === msg.to) s.emit('voice:signal', { from: user.id, data: msg.data });
     }
   });
 

@@ -1,6 +1,6 @@
-import { type Card, SUITS, handValue, isJoker, meldValue } from './cards';
+import { type Card, type Suit, SUITS, handValue, isJoker, meldValue } from './cards';
 import { analyzeMeld } from './melds';
-import { type Action, type GameState, canTakeDiscard, discardableCards, findGoOut } from './game';
+import { type Action, type GameState, canTakeDiscard, discardableCards, findGoOut, seenOf } from './game';
 import type { BotLevel, GameSettings } from './settings';
 import type { Rng } from './cards';
 
@@ -144,26 +144,110 @@ function findLayoff(state: GameState, seat: number, onlyCard?: string): Action |
   return null;
 }
 
-/** Picks the least useful card to throw away. Returns null if nothing may be discarded. */
-export function chooseDiscard(hand: Card[], took: string | null, allowed?: Card[]): string | null {
+/** What a bot can tell from the table (public information only), to refine its discard. */
+export interface TableRead {
+  /** Copies of a card that may still turn up (2 decks): not on the table or in the discard pile. */
+  live: (suit: Suit, rank: number) => number;
+  /** How much throwing this card would help the next player (always an opponent: partners sit opposite). */
+  risk: (c: Card) => number;
+}
+
+/** Same suit, how far apart (ace low or high), and the positions that would turn the pair into a run. */
+function gap(a: Card, b: Card): { d: number; needs: number[] } {
+  const hi = (c: Card) => (c.rank === 1 ? 14 : c.rank);
+  let [p, q] = [a.rank, b.rank];
+  if (Math.abs(hi(a) - hi(b)) < Math.abs(p - q)) [p, q] = [hi(a), hi(b)];
+  if (p > q) [p, q] = [q, p];
+  const d = q - p;
+  const needs = d === 1 ? [p - 1, q + 1] : d === 2 ? [p + 1] : [];
+  return { d, needs: needs.filter((x) => x >= 1 && x <= 14) };
+}
+
+/**
+ * Picks the least useful card to throw away. Returns null if nothing may be discarded.
+ * With a table read, pairs whose missing cards are all gone count for little, and cards the next player
+ * collects are kept back.
+ */
+export function chooseDiscard(hand: Card[], took: string | null, allowed?: Card[], read?: TableRead): string | null {
   const options = (allowed ?? hand).filter((c) => c.id !== took);
   if (!options.length) return null;
   const naturals = options.filter((c) => !isJoker(c));
   if (!naturals.length) return options[0].id;
+  // a joker can still finish a pair whose natural cards are gone
+  const floor = hand.some(isJoker) ? 0.5 : 0.15;
+  const held = new Set(hand.filter((c) => !isJoker(c)).map(keyOf));
+  const odds = (outs: [Suit, number][]) => {
+    // holding a missing card means the combination is already made, not dead
+    if (!read || outs.some(([suit, pos]) => held.has(`${suit}${pos === 14 ? 1 : pos}`))) return 1;
+    const n = outs.reduce((t, [suit, pos]) => t + read.live(suit, pos), 0);
+    return n >= 2 ? 1 : n === 1 ? Math.max(0.6, floor) : floor;
+  };
   const score = (c: Card) => {
     let links = 0;
     for (const o of hand) {
       if (o === c || isJoker(o)) continue;
-      if (o.rank === c.rank && o.suit !== c.suit) links++;
+      if (o.rank === c.rank && o.suit !== c.suit) {
+        links += odds(SUITS.filter((x) => x !== c.suit && x !== o.suit).map((x) => [x, c.rank]));
+      }
       if (o.suit === c.suit) {
-        const d = Math.min(Math.abs(o.rank - c.rank), Math.abs((o.rank === 1 ? 14 : o.rank) - (c.rank === 1 ? 14 : c.rank)));
-        if (d === 1) links += 1.2;
-        else if (d === 2) links += 0.6;
+        const { d, needs } = gap(c, o);
+        const w = d === 1 ? 1.2 : d === 2 ? 0.6 : 0;
+        if (w) links += w * odds(needs.map((pos) => [c.suit!, pos]));
       }
     }
-    return handValue(c) - links * 7;
+    return handValue(c) - links * 7 - (read?.risk(c) ?? 0);
   };
   return naturals.reduce((a, b) => (score(b) > score(a) ? b : a)).id;
+}
+
+/**
+ * Reads the table for `seat`. Only the next player can pick up what this seat throws, so the risk side
+ * watches them: what they took from the pile (and still hold), what they threw, and what they let pass.
+ */
+export function readTable(state: GameState, seat: number, weight: number): TableRead {
+  const s = state.settings;
+  const n = state.players.length;
+  const next = (seat + 1) % n;
+  const seen = seenOf(state);
+  const shown = new Map<string, number>();
+  const onTable = new Set<string>();
+  const show = (c: Card) => { if (!isJoker(c)) shown.set(keyOf(c), (shown.get(keyOf(c)) ?? 0) + 1); };
+  for (const m of state.melds) for (const mc of m.cards) { show(mc.card); onTable.add(mc.card.id); }
+  state.discard.forEach(show);
+  const live = (suit: Suit, rank: number) => Math.max(0, 2 - (shown.get(`${suit}${rank === 14 ? 1 : rank}`) ?? 0));
+
+  const canTake = s.discardRule !== 'opened_only' || state.opened[next];
+  if (!canTake) return { live, risk: () => 0 };
+  // cards laid on the table no longer tell what they keep in hand
+  const took = seen.took[next] ?? [];
+  const wanted = took.filter((c) => !onTable.has(c.id) && !isJoker(c));
+  const threw = seen.threw[next] ?? [];
+  const tookIds = new Set(took.map((c) => c.id));
+  const passed = (seen.threw[seat] ?? []).filter((c) => !tookIds.has(c.id));
+  const urgency = state.hands[next].length <= 5 ? 1.5 : 1;
+
+  const interest = (c: Card) => {
+    let r = 0;
+    for (const t of wanted) {
+      if (t.rank === c.rank && t.suit !== c.suit) r += 1;
+      else if (t.suit === c.suit) {
+        const { d } = gap(t, c);
+        if (d === 1) r += 1;
+        else if (d === 2) r += 0.5;
+      }
+    }
+    return r;
+  };
+  // only the very same card is known to be unwanted: a thrown 7 says little about the 6 next to it
+  const safety = (c: Card) => {
+    let r = 0;
+    for (const t of [...threw, ...passed]) if (t.suit === c.suit && t.rank === c.rank) r += 0.5;
+    return Math.min(r, 1);
+  };
+  return {
+    live,
+    risk: (c) => (interest(c) - safety(c)) * urgency * weight,
+  };
 }
 
 function wantsDiscard(state: GameState, seat: number, level: BotLevel): boolean {
@@ -189,10 +273,10 @@ function wantsDiscard(state: GameState, seat: number, level: BotLevel): boolean 
  *   with a small hand, sometimes throws a careless card
  * - hard: plays every good move it finds
  */
-const LEVELS: Record<BotLevel, { takeDiscard: number; open: number; openMargin: number; meld: number; layoff: number; goOut: number; goOutMaxHand: number; randomDiscard: number }> = {
-  easy: { takeDiscard: 0, open: 0.55, openMargin: 15, meld: 0.45, layoff: 0.4, goOut: 0, goOutMaxHand: 0, randomDiscard: 0.5 },
-  medium: { takeDiscard: 0.7, open: 0.85, openMargin: 0, meld: 0.85, layoff: 0.8, goOut: 0.6, goOutMaxHand: 6, randomDiscard: 0.2 },
-  hard: { takeDiscard: 1, open: 1, openMargin: 0, meld: 1, layoff: 1, goOut: 1, goOutMaxHand: 99, randomDiscard: 0 },
+const LEVELS: Record<BotLevel, { takeDiscard: number; open: number; openMargin: number; meld: number; layoff: number; goOut: number; goOutMaxHand: number; randomDiscard: number; read: number }> = {
+  easy: { takeDiscard: 0, open: 0.55, openMargin: 15, meld: 0.45, layoff: 0.4, goOut: 0, goOutMaxHand: 0, randomDiscard: 0.5, read: 0 },
+  medium: { takeDiscard: 0.7, open: 0.85, openMargin: 0, meld: 0.85, layoff: 0.8, goOut: 0.6, goOutMaxHand: 6, randomDiscard: 0.2, read: 1.5 },
+  hard: { takeDiscard: 1, open: 1, openMargin: 0, meld: 1, layoff: 1, goOut: 1, goOutMaxHand: 99, randomDiscard: 0, read: 3 },
 };
 
 /** Next move for a bot. Call repeatedly until the turn passes. */
@@ -222,10 +306,11 @@ export function botStep(state: GameState, seat: number, rng: Rng = Math.random):
       if (layoff) return layoff;
     }
   }
-  return discardOrReturn(state, seat, rng() < L.randomDiscard ? rng : undefined);
+  const careless = rng() < L.randomDiscard ? rng : undefined;
+  return discardOrReturn(state, seat, careless, L.read ? readTable(state, seat, L.read) : undefined);
 }
 
-function discardOrReturn(state: GameState, seat: number, careless?: Rng): Action {
+function discardOrReturn(state: GameState, seat: number, careless?: Rng, read?: TableRead): Action {
   const hand = state.hands[seat];
   const tookInHand = !!state.took && hand.some((c) => c.id === state.took);
   if (tookInHand && state.settings.discardRule === 'must_use') return { type: 'returnDiscard' };
@@ -235,7 +320,7 @@ function discardOrReturn(state: GameState, seat: number, careless?: Rng): Action
     const options = allowed.filter((c) => !isJoker(c) && c.id !== state.took);
     if (options.length) return { type: 'discard', cardId: options[Math.floor(careless() * options.length)].id };
   }
-  const cardId = chooseDiscard(hand, state.took, allowed);
+  const cardId = chooseDiscard(hand, state.took, allowed, read);
   return cardId ? { type: 'discard', cardId } : { type: 'returnDiscard' };
 }
 

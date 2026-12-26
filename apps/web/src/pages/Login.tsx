@@ -1,13 +1,13 @@
-import { useState, type FormEvent } from 'react';
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { type Me, ApiError, api, setToken } from '../lib/api';
 import { useSession } from '../lib/session';
 import { LANGS } from '../lib/i18n';
-import { toast, ZelligeBand } from '../components/ui';
+import { Button, Chip, Form, LinkButton, TextField, TextInput, toast, ZelligeBand } from '../components/ui';
 
 type Step = 'email' | 'code' | 'link' | 'name';
 
-export function Login() {
+export function Login({ onSolo }: { onSolo?: () => void }) {
   const { t, login, prefs, updatePrefs } = useSession();
   const navigate = useNavigate();
   const [step, setStep] = useState<Step>('email');
@@ -50,8 +50,7 @@ export function Login() {
     }
   };
 
-  const sendCode = (e?: FormEvent) => {
-    e?.preventDefault();
+  const sendCode = () => {
     run(async () => {
       const r = await api<{ devCode?: string }>('/api/auth/email', { body: { email } });
       setDevCode(r.devCode ?? null);
@@ -60,18 +59,15 @@ export function Login() {
     });
   };
 
-  const verify = (e?: FormEvent) => {
-    e?.preventDefault();
+  const verify = () => {
     run(async () => finish(await api('/api/auth/verify', { body: { email, code } })));
   };
 
-  const link = (e: FormEvent) => {
-    e.preventDefault();
+  const link = () => {
     run(async () => finish(await api('/api/auth/link', { body: { code } })));
   };
 
-  const saveName = (e: FormEvent) => {
-    e.preventDefault();
+  const saveName = () => {
     if (!pending) return;
     run(async () => {
       setToken(pending.token);
@@ -92,88 +88,89 @@ export function Login() {
         <ZelligeBand />
         <div className="lang-row">
           {LANGS.map((l) => (
-            <button key={l.id} className={`chip ${prefs.lang === l.id ? 'on' : ''}`} onClick={() => updatePrefs({ lang: l.id })}>
+            <Chip key={l.id} active={prefs.lang === l.id} onClick={() => updatePrefs({ lang: l.id })}>
               {l.label}
-            </button>
+            </Chip>
           ))}
         </div>
 
         {step === 'email' && (
-          <form onSubmit={sendCode} className="stack">
-            <label className="label">{t('emailLabel')}</label>
-            <input className="input" type="email" inputMode="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="nom@gmail.com" />
-            <button className="btn primary big" disabled={busy || !email}>
+          <Form onSubmit={() => email && sendCode()}>
+            <TextField label={t('emailLabel')} type="email" inputMode="email" autoComplete="email" value={email} onValue={setEmail} placeholder="nom@gmail.com" />
+            <Button submit size="lg" loading={busy} disabled={!email}>
               {t('sendCode')}
-            </button>
-            <button type="button" className="link-btn" onClick={() => { setCode(''); setStep('link'); }}>
+            </Button>
+            <LinkButton onClick={() => { setCode(''); setStep('link'); }}>
               {t('haveLinkCode')}
-            </button>
-          </form>
+            </LinkButton>
+          </Form>
         )}
 
         {step === 'code' && (
-          <form onSubmit={verify} className="stack">
+          <Form onSubmit={() => code.length === 6 && verify()}>
             <p className="muted center">{t('codeSent', { email })}</p>
-            <input
-              className="input code-input"
+            <TextInput
+              code
               inputMode="numeric"
               autoComplete="one-time-code"
+              aria-label={t('codeSent', { email })}
               maxLength={6}
               value={code}
               autoFocus
-              onChange={(e) => {
-                const v = e.target.value.replace(/\D/g, '').slice(0, 6);
-                setCode(v);
-              }}
+              onValue={(v) => setCode(v.replace(/\D/g, '').slice(0, 6))}
               placeholder="••••••"
             />
             {devCode && <p className="dev-code">{t('devCode', { code: devCode })}</p>}
-            <button className="btn primary big" disabled={busy || code.length !== 6}>
+            <Button submit size="lg" loading={busy} disabled={code.length !== 6}>
               {t('verify')}
-            </button>
+            </Button>
             <p className="muted small center">{t('checkSpam')}</p>
             <div className="row-between">
-              <button type="button" className="link-btn" onClick={() => setStep('email')}>
-                ← {t('changeEmail')}
-              </button>
-              <button type="button" className="link-btn" disabled={busy} onClick={() => sendCode()}>
-                ↻ {t('sendCode')}
-              </button>
+              <LinkButton onClick={() => setStep('email')}>
+                {t('changeEmail')}
+              </LinkButton>
+              <LinkButton disabled={busy} onClick={() => sendCode()}>
+                {t('sendCode')}
+              </LinkButton>
             </div>
-          </form>
+          </Form>
         )}
 
         {step === 'link' && (
-          <form onSubmit={link} className="stack">
-            <label className="label">{t('linkCodeLabel')}</label>
-            <input
-              className="input code-input"
+          <Form onSubmit={() => code.length === 6 && link()}>
+            <TextField
+              label={t('linkCodeLabel')}
+              code
               autoCapitalize="characters"
               maxLength={6}
               value={code}
               autoFocus
-              onChange={(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6))}
+              onValue={(v) => setCode(v.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6))}
               placeholder="ABC123"
             />
-            <button className="btn primary big" disabled={busy || code.length !== 6}>
+            <Button submit size="lg" loading={busy} disabled={code.length !== 6}>
               {t('linkLogin')}
-            </button>
-            <button type="button" className="link-btn" onClick={() => setStep('email')}>
+            </Button>
+            <LinkButton onClick={() => setStep('email')}>
               {t('backToEmail')}
-            </button>
-          </form>
+            </LinkButton>
+          </Form>
         )}
 
         {step === 'name' && (
-          <form onSubmit={saveName} className="stack">
-            <label className="label">{t('chooseName')}</label>
-            <input className="input" maxLength={16} value={name} autoFocus onChange={(e) => setName(e.target.value)} />
-            <button className="btn primary big" disabled={busy || !name.trim()}>
+          <Form onSubmit={() => name.trim() && saveName()}>
+            <TextField label={t('chooseName')} maxLength={16} value={name} autoFocus onValue={setName} />
+            <Button submit size="lg" loading={busy} disabled={!name.trim()}>
               {t('continue')}
-            </button>
-          </form>
+            </Button>
+          </Form>
         )}
       </div>
+      {onSolo && step !== 'name' && (
+        <LinkButton className="login-solo" onClick={onSolo}>
+          {t('playOffline')}
+        </LinkButton>
+      )}
     </div>
   );
 }

@@ -81,6 +81,32 @@ create table if not exists achievements (
   unlocked_at timestamptz not null default now(),
   primary key (user_id, code)
 );
+-- friends: a shareable friend code per user, and friendships / pending requests (user_id asked friend_id)
+alter table users add column if not exists friend_code text;
+create unique index if not exists users_friend_code on users(friend_code);
+create table if not exists friends (
+  user_id text not null references users(id) on delete cascade,
+  friend_id text not null references users(id) on delete cascade,
+  status text not null default 'pending',
+  created_at timestamptz not null default now(),
+  primary key (user_id, friend_id)
+);
+create index if not exists friends_friend on friends(friend_id);
+-- skill rating (Elo), only moved by games against other people
+alter table users add column if not exists rating int not null default 1000;
+alter table users add column if not exists rated_games int not null default 0;
+-- daily deal: everyone plays the same seeded hand against the same bots, one try per day
+create table if not exists daily_results (
+  day text not null,
+  user_id text not null references users(id) on delete cascade,
+  penalty int not null,
+  turns int not null,
+  won boolean not null,
+  rami boolean not null,
+  finished_at timestamptz not null default now(),
+  primary key (day, user_id)
+);
+create index if not exists daily_results_rank on daily_results(day, penalty, turns);
 `;
 
 export async function connectDb(): Promise<Db> {

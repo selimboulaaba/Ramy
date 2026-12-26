@@ -25,6 +25,30 @@ interface Session {
 const Ctx = createContext<Session>(null!);
 export const useSession = () => useContext(Ctx);
 
+/** Replaces parts of the session for a subtree, e.g. a solo game's local socket and offline profile. */
+export function SessionOverride({ value, children }: { value: Partial<Session>; children: ReactNode }) {
+  const parent = useContext(Ctx);
+  return <Ctx.Provider value={{ ...parent, ...value }}>{children}</Ctx.Provider>;
+}
+
+/** The last signed-in profile, kept on the phone so solo games offline still have your name and style. */
+const ME_KEY = 'ramy.me';
+export function cachedMe(): Me | null {
+  try {
+    return JSON.parse(localStorage.getItem(ME_KEY) ?? 'null');
+  } catch {
+    return null;
+  }
+}
+const cacheMe = (u: Me | null) => {
+  try {
+    if (u) localStorage.setItem(ME_KEY, JSON.stringify(u));
+    else localStorage.removeItem(ME_KEY);
+  } catch {
+    /* private mode */
+  }
+};
+
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<Me | null>(null);
   const [loading, setLoading] = useState(true);
@@ -36,6 +60,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const saveTimer = useRef<ReturnType<typeof setTimeout>>();
 
   const prefs = useMemo<Prefs>(() => ({ ...DEFAULT_PREFS, ...(user?.prefs ?? {}), ...guestPrefs }), [user, guestPrefs]);
+  useEffect(() => {
+    if (user) cacheMe(user);
+  }, [user]);
   const t = useMemo(() => translator(prefs.lang), [prefs.lang]);
   useEffect(() => {
     setSoundEnabled(prefs.sound);
@@ -129,6 +156,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(async () => {
     await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
     setToken(null);
+    cacheMe(null);
     setUser(null);
     setActiveRoom(null);
   }, []);

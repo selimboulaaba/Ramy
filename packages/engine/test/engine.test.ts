@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   type Card, type GameState, type Suit, analyzeMeld, applyAction, botStep, createDecks, createGame,
-  findOpening, findGoOut, sanitizeSettings, viewFor, RamyError,
+  chooseDiscard, findOpening, findGoOut, readTable, sanitizeSettings, seenOf, viewFor, RamyError,
 } from '../src';
 
 const c = (code: string, deck: 0 | 1 = 0): Card => {
@@ -204,5 +204,41 @@ describe('going out without the opening minimum', () => {
     g.hands[0] = [c('8H'), c('KS'), c('2D')];
     expect(findGoOut(g, 0)).toBeNull();
     expect(() => applyAction(g, 0, { type: 'goOut', melds: [], layoffs: [{ meldId: 'm1', cardIds: ['0H8'] }], discardId: '0S13' }, seeded(6))).toThrow('CANNOT_GO_OUT');
+  });
+});
+
+describe('bots read the table', () => {
+  it('remembers what each seat took from and threw on the pile, and forgets it each round', () => {
+    let g = rigged([c('2S'), c('9D'), c('4C')], { discardRule: 'free' });
+    g.discard = [c('KH', 1)];
+    g = applyAction(g, 0, { type: 'draw', from: 'discard' }, seeded(7));
+    expect(g.seen!.took[0].map((x) => x.id)).toEqual(['1H13']);
+    g = applyAction(g, 0, { type: 'returnDiscard' }, seeded(7));
+    expect(g.seen!.took[0]).toEqual([]);
+    g = applyAction(g, 0, { type: 'draw', from: 'stock' }, seeded(7));
+    g = applyAction(g, 0, { type: 'discard', cardId: '0S2' }, seeded(7));
+    expect(g.seen!.threw.map((t) => t.map((x) => x.id))).toEqual([['0S2'], []]);
+    g.phase = 'roundEnd';
+    expect(startNextRound(g, seeded(7)).seen).toEqual({ took: [[], []], threw: [[], []] });
+  });
+  it('treats a state saved before the memory existed as an empty memory', () => {
+    const g = rigged([c('7C'), c('5S')]);
+    delete g.seen;
+    expect(seenOf(g)).toEqual({ took: [[], []], threw: [[], []] });
+    expect(() => readTable(g, 0, 3).risk(c('7C'))).not.toThrow();
+    g.discard = [c('KH')];
+    expect(applyAction(g, 0, { type: 'draw', from: 'discard' }, seeded(7)).seen!.took[0]).toHaveLength(1);
+  });
+  it('keeps back a card the next player is collecting', () => {
+    const g = rigged([c('7C'), c('5S')], { discardRule: 'free' });
+    g.seen!.took[1] = [c('7D', 1)];
+    expect(chooseDiscard(g.hands[0], null)).toBe('0C7');
+    expect(chooseDiscard(g.hands[0], null, undefined, readTable(g, 0, 3))).toBe('0S5');
+  });
+  it('gives up a pair whose missing cards are all gone', () => {
+    const g = rigged([c('5S'), c('6S'), c('QD'), c('QC'), c('2H')]);
+    g.discard = [c('4S'), c('4S', 1), c('7S'), c('7S', 1)];
+    expect(chooseDiscard(g.hands[0], null)).toBe('0D12');
+    expect(chooseDiscard(g.hands[0], null, undefined, readTable(g, 0, 3))).toBe('0S6');
   });
 });

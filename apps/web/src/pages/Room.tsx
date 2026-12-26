@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import type { GameSettings, GameView } from '@ramy/engine';
 import { useSession } from '../lib/session';
-import { toast } from '../components/ui';
-import { type VoiceSnapshot, VoiceChat } from '../lib/voice';
+import { Spinner, toast } from '../components/ui';
+import { type VoiceSnapshot, VoiceChat, initialVoiceSnapshot } from '../lib/voice';
 import { buzz, sfx } from '../lib/sound';
 import { Lobby } from './Lobby';
 import { Table } from './Table';
@@ -36,6 +36,8 @@ export interface RoomPayload {
   deadline: number | null;
   chat: ChatMsg[];
   voice: string[];
+  isPublic?: boolean;
+  kind?: 'normal' | 'daily';
 }
 
 export interface VoiceApi {
@@ -43,6 +45,14 @@ export interface VoiceApi {
   join: () => void;
   leave: () => void;
   setMuted: (m: boolean) => void;
+  /** mute everything I hear (and my mic, like Discord) */
+  setDeafened: (d: boolean) => void;
+  /** local-only volume for one person, 0..1 */
+  setPeerVolume: (userId: string, v: number) => void;
+  /** local-only mute for one person */
+  setPeerMuted: (userId: string, m: boolean) => void;
+  /** display info for the people in the room, by user id */
+  people: Record<string, { name: string; avatarVer: number }>;
 }
 
 export interface Reaction {
@@ -63,21 +73,36 @@ export function RoomPage() {
   const quickDone = useRef(false);
 
   // ---- voice chat lives at room level so it survives lobby → table ----
-  const voiceChat = useMemo(() => (socket && user ? new VoiceChat(socket, user.id) : null), [socket, user?.id]);
-  const [voiceSnap, setVoiceSnap] = useState<VoiceSnapshot>({ joined: false, muted: false, speaking: [], peers: [] });
+  // created in an effect (not useMemo) so React StrictMode's mount/unmount/mount can't leave a destroyed instance behind;
+  // unmounting the room (leaving, navigating away) destroys it, which stops the mic
+  const [voiceChat, setVoiceChat] = useState<VoiceChat | null>(null);
+  const [voiceSnap, setVoiceSnap] = useState<VoiceSnapshot>(initialVoiceSnapshot);
   useEffect(() => {
-    if (!voiceChat) return;
-    const off = voiceChat.subscribe(setVoiceSnap);
+    if (!socket || !user?.id) return;
+    const vc = new VoiceChat(socket, user.id);
+    setVoiceChat(vc);
+    const off = vc.subscribe(setVoiceSnap);
     return () => {
       off();
-      voiceChat.destroy();
+      vc.destroy();
+      setVoiceChat(null);
+      setVoiceSnap(initialVoiceSnapshot);
     };
-  }, [voiceChat]);
+  }, [socket, user?.id]);
+  const voicePeople = useMemo(() => {
+    const out: Record<string, { name: string; avatarVer: number }> = {};
+    for (const s of room?.seats ?? []) if (s?.userId) out[s.userId] = { name: s.name, avatarVer: s.avatarVer };
+    return out;
+  }, [room?.seats]);
   const voice: VoiceApi = {
     snap: { ...voiceSnap, peers: voiceSnap.peers.length ? voiceSnap.peers : room?.voice ?? [] },
     join: () => voiceChat?.join().catch(() => toast(t('micDenied'))),
     leave: () => voiceChat?.leave(),
     setMuted: (m) => voiceChat?.setMuted(m),
+    setDeafened: (d) => voiceChat?.setDeafened(d),
+    setPeerVolume: (id, v) => voiceChat?.setPeerVolume(id, v),
+    setPeerMuted: (id, m) => voiceChat?.setPeerMuted(id, m),
+    people: voicePeople,
   };
 
   // someone nudged me
@@ -143,11 +168,7 @@ export function RoomPage() {
   if (!room) {
     return (
       <div className="splash">
-        <div className="dots">
-          <span />
-          <span />
-          <span />
-        </div>
+        <Spinner />
       </div>
     );
   }

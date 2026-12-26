@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useSession } from '../lib/session';
 import { type PushState, disablePush, enablePush, pushState } from '../lib/push';
-import { Toggle, toast } from './ui';
+import { Button, IconButton, Toggle, toast } from './ui';
 
 /** "Notify me when it's my turn" switch. */
 export function NotifSetting() {
@@ -34,7 +34,7 @@ export function NotifSetting() {
         {state === 'denied' && <span className="setting-note">{t('notifBlocked')}</span>}
         {state === 'unsupported' && <span className="setting-note">{t('notifUnsupported')}</span>}
       </span>
-      <Toggle value={state === 'enabled'} disabled={state === 'denied' || state === 'unsupported'} onChange={change} />
+      <Toggle label={t('notifOn')} value={state === 'enabled'} disabled={state === 'denied' || state === 'unsupported'} onChange={change} />
     </div>
   );
 }
@@ -58,8 +58,9 @@ export function NotifBanner() {
         <b>{t('notifOn')}</b>
         <span>{t('notifHint')}</span>
       </div>
-      <button
-        className="btn gold sm"
+      <Button
+        variant="gold"
+        size="sm"
         onClick={async () => {
           const next = await enablePush().catch(() => 'default' as PushState);
           setState(next);
@@ -68,10 +69,8 @@ export function NotifBanner() {
         }}
       >
         {t('notifEnable')}
-      </button>
-      <button className="icon-btn plain small-x" onClick={close} aria-label="close">
-        ×
-      </button>
+      </Button>
+      <IconButton icon="close" size={16} variant="plain" className="small-x" label="close" onClick={close} />
     </div>
   );
 }

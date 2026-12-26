@@ -2,12 +2,13 @@ import { randomInt } from 'node:crypto';
 import type { Server, Socket } from 'socket.io';
 import {
   type Action, type GameSettings, type GameState, RamyError, applyAction, autoStep, botStep, createGame,
-  sanitizeSettings, seatTotals, startNextRound, teamTotals, viewFor,
+  sanitizeSettings, seatTotals, seededRng, startNextRound, teamOf, teamTotals, viewFor,
 } from '@ramy/engine';
 import type { Db } from './db.js';
 import type { User } from './auth.js';
 import type { Push } from './push.js';
 import { achievementsFor } from './achievements.js';
+import { eloDeltas } from './rating.js';
 
 const rng = () => randomInt(0, 2 ** 32) / 2 ** 32;
 const BOT_NAMES = ['Am Salah', 'Khalti Fatma', 'Si Lamine', 'Hajja Zohra', 'Bou Saïd', 'Lella Mannoubia'];
@@ -16,6 +17,14 @@ const ROOM_TTL_MS = 24 * 3600_000;
 /** A disconnected player gets this long before a bot plays their turns for them. */
 const TAKEOVER_MS = 25_000;
 const NUDGE_COOLDOWN_MS = 15_000;
+
+/** The daily deal: one round, you against three strong bots, the same seeded deal for everyone. */
+export const DAILY_SETTINGS: GameSettings = sanitizeSettings({
+  maxPlayers: 4, teams: false, openingPoints: 71, openingRun: 'run', discardRule: 'must_use', maxJokersPerMeld: 1,
+  endMode: 'rounds', rounds: 1, turnSeconds: 0, doubleOnRami: true, noPlayableDiscard: true, botLevel: 'hard',
+});
+/** Today's date in Tunisia (the daily deal changes at midnight Tunis time). */
+export const dailyDay = (d = new Date()) => d.toLocaleDateString('en-CA', { timeZone: 'Africa/Tunis' });
 
 export interface SeatInfo {
   userId: string | null;
@@ -52,6 +61,23 @@ export interface Room {
   botFor: string[];
   lastNotified?: string;
   lastNudge?: number;
+  /** Listed in "open tables": anyone can join, and take over a bot's seat even mid-game. */
+  isPublic?: boolean;
+  kind?: 'normal' | 'daily';
+  /** Daily deal rooms: the day (YYYY-MM-DD) being played. */
+  day?: string;
+  /** Players who took over a bot's hand mid-game: their result doesn't move their rating. */
+  lateJoiners?: string[];
+}
+
+export interface PublicTable {
+  code: string;
+  status: 'lobby' | 'playing';
+  host: string;
+  settings: GameSettings;
+  players: { userId: string | null; name: string; avatarVer: number; isBot: boolean }[];
+  /** Seats a newcomer can take: empty ones, or bots */
+  open: number;
 }
 
 export class RoomManager {
@@ -127,7 +153,7 @@ export class RoomManager {
     return null;
   }
 
-  create(user: User, settingsIn: Partial<GameSettings>): Room {
+  create(user: User, settingsIn: Partial<GameSettings>, isPublic = false): Room {
     const settings = sanitizeSettings(settingsIn);
     const room: Room = {
       code: this.newCode(),
@@ -145,6 +171,8 @@ export class RoomManager {
       recorded: false,
       away: {},
       botFor: [],
+      isPublic,
+      kind: 'normal',
     };
     room.seats[0] = { userId: user.id, name: user.name, isBot: false, avatarVer: user.avatar_ver };
     this.rooms.set(room.code, room);
@@ -152,18 +180,87 @@ export class RoomManager {
     return room;
   }
 
-  join(room: Room, user: User) {
+  /** Starts (or resumes) today's daily deal for this user. */
+  createDaily(user: User, day: string): Room {
+    for (const r of this.rooms.values()) {
+      if (r.kind === 'daily' && r.day === day && r.status === 'playing' && this.seatOf(r, user.id) === 0) return r;
+    }
+    const room = this.create(user, DAILY_SETTINGS);
+    room.kind = 'daily';
+    room.day = day;
+    for (let i = 1; i < 4; i++) room.seats[i] = { userId: null, name: BOT_NAMES[i - 1], isBot: true, avatarVer: 0 };
+    const players = (room.seats as SeatInfo[]).map((s, i) => ({ id: s.userId ?? `bot${i}`, name: s.name, isBot: s.isBot }));
+    // the same deal for everyone today; the rest of the game (bots, reshuffles) uses the normal rng
+    room.game = createGame(DAILY_SETTINGS, players, seededRng(`daily:${day}`));
+    room.status = 'playing';
+    this.afterChange(room);
+    return room;
+  }
+
+  /** Returns an error code when this user may not enter the room. */
+  join(room: Room, user: User): string | null {
     const seat = this.seatOf(room, user.id);
     if (seat >= 0) {
       const s = room.seats[seat]!;
       s.name = user.name;
       s.avatarVer = user.avatar_ver;
-      return;
+      return null;
     }
-    if (room.status !== 'lobby') return; // spectator
-    const free = room.seats.findIndex((s) => s === null);
-    if (free >= 0) room.seats[free] = { userId: user.id, name: user.name, isBot: false, avatarVer: user.avatar_ver };
+    if (room.kind === 'daily') return 'PRIVATE_ROOM';
+    const me: SeatInfo = { userId: user.id, name: user.name, isBot: false, avatarVer: user.avatar_ver };
+    if (room.status === 'lobby') {
+      let free = room.seats.findIndex((s) => s === null);
+      // public table already full of bots: a real person takes a bot's place
+      if (free < 0 && room.isPublic) free = room.seats.findIndex((s) => s?.isBot);
+      if (free >= 0) room.seats[free] = me;
+      this.persist(room);
+      return null;
+    }
+    if (room.status === 'playing' && room.isPublic && room.game) {
+      // open table mid-game: take over a bot's hand
+      const botSeat = room.seats.findIndex((s) => s?.isBot);
+      if (botSeat >= 0) {
+        room.seats[botSeat] = me;
+        room.game.players[botSeat] = { id: user.id, name: user.name, isBot: false };
+        room.lateJoiners = [...(room.lateJoiners ?? []), user.id];
+        this.afterChange(room);
+      }
+    }
+    return null; // otherwise: spectator
+  }
+
+  setPublic(room: Room, userId: string, isPublic: boolean) {
+    if (room.hostId !== userId || room.kind === 'daily') return;
+    room.isPublic = !!isPublic;
     this.persist(room);
+  }
+
+  /** Public tables someone could join right now, waiting rooms first, then busiest. */
+  publicTables(): PublicTable[] {
+    const out: (PublicTable & { humans: number })[] = [];
+    for (const room of this.rooms.values()) {
+      if (!room.isPublic || room.kind === 'daily' || (room.status !== 'lobby' && room.status !== 'playing')) continue;
+      const sockets = this.io.sockets.adapter.rooms.get(`room:${room.code}`);
+      const online = new Set([...(sockets ?? [])].map((id) => this.io.sockets.sockets.get(id)?.data.user?.id));
+      const humans = room.seats.filter((s) => s && !s.isBot && s.userId && online.has(s.userId)).length;
+      if (!humans) continue; // abandoned
+      const bots = room.seats.filter((s) => s?.isBot).length;
+      const open = room.status === 'lobby' ? room.seats.filter((s) => !s || s.isBot).length : bots;
+      if (!open) continue;
+      out.push({
+        code: room.code,
+        status: room.status,
+        host: room.seats.find((s) => s?.userId === room.hostId)?.name ?? '',
+        settings: room.settings,
+        players: (room.seats.filter(Boolean) as SeatInfo[]).map((s) => ({ userId: s.userId, name: s.name, avatarVer: s.avatarVer, isBot: s.isBot })),
+        open,
+        humans,
+      });
+    }
+    return out
+      .sort((a, b) => Number(a.status === 'playing') - Number(b.status === 'playing') || b.humans - a.humans)
+      .slice(0, 30)
+      .map(({ humans: _h, ...t }) => t);
   }
 
   leave(room: Room, userId: string) {
@@ -192,7 +289,7 @@ export class RoomManager {
   }
 
   updateSettings(room: Room, userId: string, input: Partial<GameSettings>) {
-    if (room.hostId !== userId || room.status === 'playing') return;
+    if (room.hostId !== userId || room.status === 'playing' || room.kind === 'daily') return;
     const settings = sanitizeSettings({ ...room.settings, ...input });
     let seated = room.seats.filter(Boolean) as SeatInfo[];
     // making the table smaller: bots leave first; never remove a real player
@@ -223,6 +320,17 @@ export class RoomManager {
     const name = BOT_NAMES.find((n) => !used.has(n)) ?? `Bot ${idx + 1}`;
     room.seats[idx] = { userId: null, name, isBot: true, avatarVer: 0 };
     this.persist(room);
+  }
+
+  /** The host hands the room over to another seated (human) player. */
+  makeHost(room: Room, userId: string, seat: number): string | null {
+    if (room.hostId !== userId) return 'NOT_HOST';
+    if (room.status === 'playing') return 'WRONG_PHASE';
+    const target = room.seats[seat];
+    if (!target || target.isBot || !target.userId || target.userId === userId) return 'BAD_ACTION';
+    room.hostId = target.userId;
+    this.persist(room);
+    return null;
   }
 
   kick(room: Room, userId: string, seat: number) {
@@ -279,6 +387,13 @@ export class RoomManager {
     else this.broadcast(room);
   }
 
+  /** Tapped "ready" by mistake: take it back (the round timer still runs). */
+  markUnready(room: Room, userId: string) {
+    if (room.game?.phase !== 'roundEnd' || !room.ready.includes(userId)) return;
+    room.ready = room.ready.filter((u) => u !== userId);
+    this.broadcast(room);
+  }
+
   private nextRound(room: Room) {
     if (room.game?.phase !== 'roundEnd') return;
     room.game = startNextRound(room.game, rng);
@@ -287,10 +402,11 @@ export class RoomManager {
   }
 
   rematch(room: Room, userId: string) {
-    if (room.hostId !== userId || room.status !== 'finished') return;
+    if (room.hostId !== userId || room.status !== 'finished' || room.kind === 'daily') return;
     room.status = 'lobby';
     room.game = null;
     room.deadline = null;
+    room.lateJoiners = [];
     room.seats = Array.from({ length: room.settings.maxPlayers }, (_, i) => room.seats[i] ?? null);
     this.persist(room);
     this.broadcast(room);
@@ -335,7 +451,7 @@ export class RoomManager {
     if (room.lastNotified === key) return;
     room.lastNotified = key;
     const uid = room.seats[g.turn]?.userId;
-    if (!uid || room.botFor.includes(uid) || this.isVisible(uid)) return;
+    if (!uid || room.kind === 'daily' || room.botFor.includes(uid) || this.isVisible(uid)) return;
     this.push.send(uid, { title: 'Ramy Tounsi', body: '🫵 Dourek! It’s your turn', url: `/room/${room.code}`, tag: `turn-${room.code}` }).catch(() => {});
   }
 
@@ -403,7 +519,8 @@ export class RoomManager {
       set(800 + randomInt(500), () => this.runStep(room, botStep));
       return;
     }
-    if (uid && room.away[uid]) {
+    // the daily deal simply waits for its player: no bot ever plays your daily hand
+    if (uid && room.away[uid] && room.kind !== 'daily') {
       const takeAt = room.away[uid] + TAKEOVER_MS;
       room.deadline = takeAt;
       room.deadlineTurn = g.turnNo;
@@ -449,6 +566,7 @@ export class RoomManager {
 
   private async recordGame(room: Room) {
     const g = room.game!;
+    if (room.kind === 'daily') return this.recordDaily(room);
     const totals = seatTotals(g);
     const humans = (room.seats as SeatInfo[]).map((s, seat) => ({ ...s, seat })).filter((s) => !s.isBot && s.userId);
     const players = (room.seats as SeatInfo[]).map((s, seat) => ({ name: s.name, userId: s.userId, isBot: s.isBot, total: totals[seat] }));
@@ -478,6 +596,51 @@ export class RoomManager {
         }
       }
     }
+    await this.updateRatings(room, humans.map((h) => ({ userId: h.userId!, seat: h.seat })));
+  }
+
+  /** Elo between the people at the table (bots and mid-game joiners don't count). */
+  private async updateRatings(room: Room, humans: { userId: string; seat: number }[]) {
+    const g = room.game!;
+    const rated = humans.filter((h) => !room.lateJoiners?.includes(h.userId));
+    if (rated.length < 2) return;
+    const rows = await this.db.query<{ id: string; rating: number; rated_games: number }>(
+      'select id, rating, rated_games from users where id = any($1)',
+      [rated.map((h) => h.userId)],
+    );
+    const team = teamTotals(g);
+    const totals = seatTotals(g);
+    const deltas = eloDeltas(
+      rated.flatMap((h) => {
+        const u = rows.find((r) => r.id === h.userId);
+        if (!u) return [];
+        const t = teamOf(g.settings, h.seat);
+        return [{ id: h.userId, rating: u.rating, games: u.rated_games, score: team && t !== null ? team[t] : totals[h.seat], team: t }];
+      }),
+    );
+    for (const [userId, delta] of deltas) {
+      const [u] = await this.db.query<{ rating: number }>(
+        'update users set rating = rating + $2, rated_games = rated_games + 1 where id = $1 returning rating',
+        [userId, delta],
+      );
+      for (const s of this.io.sockets.sockets.values()) {
+        if (s.data.user?.id === userId) s.emit('rating', { rating: u.rating, delta });
+      }
+    }
+  }
+
+  private async recordDaily(room: Room) {
+    const g = room.game!;
+    const r = g.history[0];
+    const userId = room.seats[0]?.userId;
+    if (!r || !userId || !room.day) return;
+    await this.db.query(
+      'insert into daily_results (day, user_id, penalty, turns, won, rami) values ($1, $2, $3, $4, $5, $6) on conflict do nothing',
+      [room.day, userId, r.scores[0], g.turnNo, r.winner === 0, r.winner === 0 && r.rami],
+    );
+    for (const s of this.io.sockets.sockets.values()) {
+      if (s.data.user?.id === userId) s.emit('daily:done', { day: room.day });
+    }
   }
 
   roomPayload(room: Room, online: Set<string>) {
@@ -496,6 +659,8 @@ export class RoomManager {
           },
       ),
       voice: [...(this.voice.get(room.code) ?? [])],
+      isPublic: !!room.isPublic,
+      kind: room.kind ?? 'normal',
       ready: room.ready,
       deadline: room.deadline,
       chat: room.chat.slice(-30),

@@ -31,10 +31,26 @@ Everything runs on free plans. No credit card needed.
 - **QR code** invites, a **wake-up screen** with rule tips, and **illustrated K/Q/J** cards.
 - **Clear scores**: ranking, why each player scored what they did, progress toward the limit, and running totals.
 - **Chat bubbles** on the table and **live voice chat** (WebRTC, phone to phone).
+- **Private or public rooms**: choose when you create a room (the host can switch later in the lobby). Public rooms appear in **Open tables**, where anyone can join; a full public lobby lets a newcomer take a bot's seat, and joining a public game in progress takes over a bot's hand. "Play now" picks the best open table or opens a new one.
+- **Solo vs bots, offline**: the whole game runs on the phone with the shared engine. It works with no network, before signing in, and while the free server wakes up ("Play solo while you wait" on the loading screen). Your last profile and table style are kept on the phone, and an unfinished solo game can be resumed.
+- **Daily deal**: one round against three hard bots, the same seeded deal for everyone each day (changes at midnight Tunis time), one try, ranked by penalty then turns. The deal is played on the server, so the hand and the bots' cards can't be peeked at.
+- **Rating (Elo)**: games against other people move a skill rating (bots and players who took over a bot mid-game don't count). New "Rating" tab in the leaderboard.
+- **Smarter bots**: hard (and partly medium) bots remember what each player picked up and threw, avoid feeding the next player, and value combinations whose missing cards are already gone.
+- **Voice chat**: reconnects by itself (network change, app reconnect, server restart), deafen, per-person volume and "mute for me", live connection status per person.
 
 ### Notes
 - Notification keys are generated automatically and stored in the database. To set your own, add `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT` (mailto:…) on Render.
-- Voice chat uses free public STUN servers. It works on most Wi-Fi and 4G networks; some strict mobile networks block direct connections and would need a TURN relay (paid, or free tiers that need an account).
+- **Voice chat relay (TURN), recommended.** Audio goes phone to phone, but many 4G networks (CGNAT) block direct connections; a TURN relay fixes that. Without one, voice falls back to STUN only and some players won't hear each other. Free option with no credit card, ExpressTURN (free plan: 1000 GB a month, far more than voice chat for friends needs):
+  1. Create a free account on https://www.expressturn.com (email only, pick the free plan).
+  2. In the dashboard, note the **server address** (e.g. `relay1.expressturn.com:3478`), your **username** and your **password**.
+  3. On Render (ramy-server → Environment) add:
+     - `TURN_URLS` = `turn:relay1.expressturn.com:3478,turn:relay1.expressturn.com:3478?transport=tcp` (use the address from your dashboard)
+     - `TURN_USERNAME` = your ExpressTURN username
+     - `TURN_CREDENTIAL` = your ExpressTURN password
+     then save (Render redeploys).
+  4. Check: two phones on different networks (one on 4G) join voice and talk. Signed in, `GET /api/voice/ice` returns your `turn:` URLs with `"provider": "static"`.
+
+  Alternatives: Metered (no card, 0.5 GB a month free: `METERED_DOMAIN`, e.g. `yourapp.metered.live`, + `METERED_API_KEY`), or Cloudflare Realtime TURN (needs a card: `CLOUDFLARE_TURN_KEY_ID` + `CLOUDFLARE_TURN_API_TOKEN`). If several are set, Cloudflare wins, then Metered, then `TURN_URLS`.
 - **Keep the server awake in the evenings:** create a free job on https://cron-job.org that calls `https://<your-service>.onrender.com/health` every 10 minutes during your usual playing hours. Render's free plan includes 750 hours a month, which is enough for one always-on service.
 
 ## Run it locally

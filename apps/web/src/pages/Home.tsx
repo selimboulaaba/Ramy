@@ -1,11 +1,15 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useSession } from '../lib/session';
 import type { Card as CardT } from '@ramy/engine';
-import { Avatar, Modal, ZelligeBand, toast } from '../components/ui';
+import { ActionField, Avatar, Button, IconButton, MenuList, type MenuItem, Modal, Pressable, ZelligeBand, toast } from '../components/ui';
 import { Rules } from './Rules';
-import { Icon, type IconName } from '../components/Icon';
+import { Icon } from '../components/Icon';
 import { Card, CardBack } from '../components/Card';
+import { useFriends } from '../lib/friends';
+import { createRoom } from '../lib/rooms';
+import { savedSolo } from '../lib/localGame';
+import { untilNextDeal, useDaily, useStartDaily } from '../lib/daily';
 
 /** The little fan in the hero: a back, the ace of hearts and the joker. */
 const HERO_FAN: CardT[] = [
@@ -30,7 +34,12 @@ export function Home() {
   const [code, setCode] = useState('');
   const [rules, setRules] = useState(false);
   const [iosHint, setIosHint] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const { info: daily } = useDaily();
+  const { start: playDaily, busy: dailyBusy } = useStartDaily();
+  const soloSaved = !!savedSolo();
   const [, force] = useState(0);
+  const { data: friends } = useFriends();
 
   useEffect(() => {
     refresh().catch(() => {});
@@ -39,27 +48,14 @@ export function Home() {
     return () => window.removeEventListener('beforeinstallprompt', h);
   }, [refresh]);
 
-  const create = async (quick = false) => {
-    if (!socket) return toast(t('NETWORK'));
-    // right after login the live connection may still be opening: wait for it instead of failing
-    if (!socket.connected) {
-      const ok = await new Promise<boolean>((resolve) => {
-        const timer = setTimeout(() => resolve(false), 8000);
-        socket.once('connect', () => {
-          clearTimeout(timer);
-          resolve(true);
-        });
-      });
-      if (!ok) return toast(t('NETWORK'));
-    }
-    const settings = quick ? { maxPlayers: 4, turnSeconds: 0, botLevel: prefs.botLevel } : {};
-    socket.emit('room:create', settings, (r: { code: string }) => navigate(`/room/${r.code}${quick ? '?quick=1' : ''}`));
+  const create = async (isPublic: boolean) => {
+    setCreating(false);
+    const code = await createRoom(socket, { isPublic });
+    if (code) navigate(`/room/${code}`);
+    else toast(t('NETWORK'));
   };
 
-  const join = (e: FormEvent) => {
-    e.preventDefault();
-    if (code.length === 4) navigate(`/room/${code}`);
-  };
+  const join = () => navigate(`/room/${code}`);
 
   const install = async () => {
     if (deferredInstall) {
@@ -71,7 +67,8 @@ export function Home() {
 
   const showInstall = !isStandalone() && (deferredInstall || isIos());
 
-  const menu: { icon: IconName; label: string; to?: string; onClick?: () => void }[] = [
+  const menu: MenuItem[] = [
+    { icon: 'users', label: t('friends'), to: '/friends', badge: friends?.incoming.length },
     { icon: 'trophy', label: t('leaderboard'), to: '/leaderboard' },
     { icon: 'palette', label: t('profile'), to: '/profile' },
     { icon: 'book', label: t('howToPlay'), onClick: () => setRules(true) },
@@ -88,12 +85,11 @@ export function Home() {
             <div className="me-stats">
               <span title={t('won')}><Icon name="trophy" size={14} /> <b className="num">{user!.stats.won}</b></span>
               <span title={t('played')}><Icon name="cards" size={14} /> <b className="num">{user!.stats.played}</b></span>
+              {!!user!.stats.ratedGames && <span title={t('rating')}><Icon name="star" size={14} /> <b className="num">{user!.stats.rating}</b></span>}
             </div>
           </div>
         </Link>
-        <button className="icon-btn soft" onClick={() => updatePrefs({ mode: darkNow ? 'light' : 'dark' })} aria-label={darkNow ? t('themeLight') : t('themeDark')}>
-          <Icon name={darkNow ? 'sun' : 'moon'} />
-        </button>
+        <IconButton variant="soft" icon={darkNow ? 'sun' : 'moon'} label={darkNow ? t('themeLight') : t('themeDark')} onClick={() => updatePrefs({ mode: darkNow ? 'light' : 'dark' })} />
       </header>
 
       <section className="home-hero">
@@ -109,54 +105,82 @@ export function Home() {
 
       <div className="home-actions">
         {activeRoom && (
-          <button className="btn gold big pulse" onClick={() => navigate(`/room/${activeRoom}`)}>
-            <Icon name="play" /> {t('resume')} · {activeRoom}
-          </button>
+          <Button variant="gold" size="lg" icon="play" className="pulse" onClick={() => navigate(`/room/${activeRoom}`)}>
+            {t('resume')} · {activeRoom}
+          </Button>
         )}
-        <button className="btn primary big" onClick={() => create()}>
-          <Icon name="plus" /> {t('createRoom')}
-        </button>
+        <Button size="lg" icon="plus" onClick={() => setCreating(true)}>
+          {t('createRoom')}
+        </Button>
 
-        <form className="join-form" onSubmit={join}>
-          <input
-            className="input code-input small"
-            placeholder={t('roomCode')}
-            aria-label={t('roomCode')}
-            value={code}
-            maxLength={4}
-            autoCapitalize="characters"
-            onChange={(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4))}
-          />
-          <button className="btn primary" disabled={code.length !== 4}>
-            <Icon name="join" /> {t('join')}
-          </button>
-        </form>
+        <ActionField
+          code="small"
+          placeholder={t('roomCode')}
+          value={code}
+          maxLength={4}
+          autoCapitalize="characters"
+          onValue={(v) => setCode(v.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4))}
+          canSubmit={code.length === 4}
+          onSubmit={join}
+          actionLabel={t('join')}
+          actionIcon="join"
+        />
 
-        <button className="btn secondary big" onClick={() => create(true)}>
-          <Icon name="robot" /> {t('quickGame')}
-        </button>
+        <div className="home-tiles">
+          <Pressable className="home-tile" onClick={() => navigate('/tables')}>
+            <Icon name="globe" size={26} />
+            <b>{t('openTables')}</b>
+            <span>{t('playNow')}</span>
+          </Pressable>
+          <Pressable className="home-tile" onClick={() => navigate('/solo')}>
+            <Icon name="robot" size={26} />
+            <b>{t('solo')}</b>
+            <span>{soloSaved ? t('soloResume') : t('soloHint')}</span>
+          </Pressable>
+        </div>
+
+        <div className="daily-card">
+          <Pressable className="daily-card-main" onClick={() => navigate('/daily')}>
+            <span className="daily-ico"><Icon name="calendar" size={24} /></span>
+            <span className="grow">
+              <b>{t('daily')}</b>
+              <span className="muted small">
+                {daily?.mine ? t('dailyDoneRank', { rank: daily.mine.rank, n: daily.players }) : daily?.players ? t('dailyPlayers', { n: daily.players }) : t('dailyHint')}
+              </span>
+            </span>
+            <Icon name="chevron" size={18} />
+          </Pressable>
+          {daily && !daily.mine && (
+            <Button variant="gold" size="sm" icon="play" disabled={dailyBusy} onClick={playDaily}>
+              {daily.playing ? t('dailyResume') : t('dailyPlay')}
+            </Button>
+          )}
+          {daily?.mine && <span className="daily-next muted small">{t('dailyNext', { time: untilNextDeal() })}</span>}
+        </div>
       </div>
 
-      <nav className="home-menu" aria-label="menu">
-        {menu.map((m) => {
-          const inner = (
-            <>
-              <span className="menu-ico"><Icon name={m.icon} size={22} /></span>
-              <span className="grow">{m.label}</span>
-              <Icon name="chevron" size={18} className="icon menu-chev" />
-            </>
-          );
-          return m.to ? (
-            <Link key={m.label} to={m.to} className="menu-row">{inner}</Link>
-          ) : (
-            <button key={m.label} className="menu-row" onClick={m.onClick}>{inner}</button>
-          );
-        })}
-      </nav>
+      <MenuList items={menu} label="menu" />
 
       {rules && (
         <Modal onClose={() => setRules(false)} className="wide" title={t('howToPlay')}>
           <Rules />
+        </Modal>
+      )}
+      {creating && (
+        <Modal onClose={() => setCreating(false)} title={t('newRoom')}>
+          <p className="muted small center">{t('whoCanJoin')}</p>
+          <div className="visibility-choice">
+            <Pressable className="vis-option" onClick={() => create(false)}>
+              <Icon name="lock" size={28} />
+              <b>{t('roomPrivate')}</b>
+              <span>{t('roomPrivateHint')}</span>
+            </Pressable>
+            <Pressable className="vis-option" onClick={() => create(true)}>
+              <Icon name="globe" size={28} />
+              <b>{t('roomPublic')}</b>
+              <span>{t('roomPublicHint')}</span>
+            </Pressable>
+          </div>
         </Modal>
       )}
       {iosHint && (

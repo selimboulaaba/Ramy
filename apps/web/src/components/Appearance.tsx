@@ -4,7 +4,7 @@ import { LANGS } from '../lib/i18n';
 import { BACK_COLORS, BACK_PATTERNS, TABLES } from '../lib/themes';
 import { Card, CardBack } from './Card';
 import { Icon } from './Icon';
-import { Segmented, Toggle } from './ui';
+import { Chip, Pressable, Segmented, Slider, Toggle } from './ui';
 import { NotifSetting } from './NotifSetting';
 
 const SAMPLE: CardT[] = [
@@ -24,12 +24,12 @@ export function Appearance({ compact = false }: { compact?: boolean }) {
         <h4>{t('tableTheme')}</h4>
         <div className="theme-grid">
           {TABLES.map((tb) => (
-            <button key={tb.id} className={`theme-swatch ${prefs.table === tb.id ? 'on' : ''}`} onClick={() => updatePrefs({ table: tb.id })} aria-pressed={prefs.table === tb.id}>
+            <Pressable key={tb.id} className={`theme-swatch ${prefs.table === tb.id ? 'on' : ''}`} onClick={() => updatePrefs({ table: tb.id })} aria-pressed={prefs.table === tb.id}>
               <div className="swatch-rim" style={{ background: tb.rim }}>
                 <div className="swatch-felt" style={{ background: tb.felt, outlineColor: tb.trim }} />
               </div>
               <span>{tb.name}</span>
-            </button>
+            </Pressable>
           ))}
         </div>
       </section>
@@ -48,14 +48,14 @@ export function Appearance({ compact = false }: { compact?: boolean }) {
               <div className="stack grow">
                 <div className="chips">
                   {BACK_PATTERNS.map((p) => (
-                    <button key={p.id} className={`chip ${prefs[patKey] === p.id ? 'on' : ''}`} onClick={() => updatePrefs({ [patKey]: p.id })}>
+                    <Chip key={p.id} active={prefs[patKey] === p.id} onClick={() => updatePrefs({ [patKey]: p.id })}>
                       {p.name}
-                    </button>
+                    </Chip>
                   ))}
                 </div>
                 <div className="colors">
                   {BACK_COLORS.map((c) => (
-                    <button key={c} className={`color-dot ${prefs[colKey] === c ? 'on' : ''}`} style={{ background: c }} onClick={() => updatePrefs({ [colKey]: c })} aria-label={c} />
+                    <Pressable key={c} className={`color-dot ${prefs[colKey] === c ? 'on' : ''}`} style={{ background: c }} onClick={() => updatePrefs({ [colKey]: c })} aria-label={c} aria-pressed={prefs[colKey] === c} />
                   ))}
                 </div>
               </div>
@@ -74,11 +74,11 @@ export function Appearance({ compact = false }: { compact?: boolean }) {
         <Segmented value={prefs.face} onChange={(v) => updatePrefs({ face: v })} options={[{ value: 'big', label: t('faceBig') }, { value: 'classic', label: t('faceClassic') }]} />
         <div className="setting-row">
           <span>{t('courtArt')}</span>
-          <Toggle value={prefs.courtArt !== false} onChange={(v) => updatePrefs({ courtArt: v })} />
+          <Toggle label={t('courtArt')} value={prefs.courtArt !== false} onChange={(v) => updatePrefs({ courtArt: v })} />
         </div>
         <div className="setting-row">
           <span>{t('fourColor')}</span>
-          <Toggle value={prefs.fourColor} onChange={(v) => updatePrefs({ fourColor: v })} />
+          <Toggle label={t('fourColor')} value={prefs.fourColor} onChange={(v) => updatePrefs({ fourColor: v })} />
         </div>
       </section>
 
@@ -101,33 +101,24 @@ export function Appearance({ compact = false }: { compact?: boolean }) {
         </div>
         <div className="setting-row">
           <span>{t('sound')}</span>
-          <Toggle value={prefs.sound} onChange={(v) => updatePrefs({ sound: v })} />
+          <Toggle label={t('sound')} value={prefs.sound} onChange={(v) => updatePrefs({ sound: v })} />
         </div>
         {prefs.sound && (
           <>
             <div className="setting-row">
               <span>{t('volume')}</span>
-              <input
-                type="range"
-                className="slider"
-                min={0}
-                max={1}
-                step={0.05}
-                value={prefs.volume}
-                onChange={(e) => updatePrefs({ volume: Number(e.target.value) })}
-                aria-label={t('volume')}
-              />
+              <Slider min={0} max={1} step={0.05} value={prefs.volume} onChange={(v) => updatePrefs({ volume: v })} label={t('volume')} />
             </div>
             <div className="setting-row">
               <span>{t('ambience')}</span>
-              <Toggle value={prefs.ambience} onChange={(v) => updatePrefs({ ambience: v })} />
+              <Toggle label={t('ambience')} value={prefs.ambience} onChange={(v) => updatePrefs({ ambience: v })} />
             </div>
           </>
         )}
         <NotifSetting />
         <div className="setting-row">
           <span>{t('vibrate')}</span>
-          <Toggle value={prefs.vibrate} onChange={(v) => updatePrefs({ vibrate: v })} />
+          <Toggle label={t('vibrate')} value={prefs.vibrate} onChange={(v) => updatePrefs({ vibrate: v })} />
         </div>
       </section>
     </div>

@@ -54,7 +54,7 @@ export interface Me {
   name: string;
   prefs: Partial<Prefs>;
   avatarVer: number;
-  stats: { played: number; won: number; roundsWon: number; ramis: number };
+  stats: { played: number; won: number; roundsWon: number; ramis: number; rating?: number; ratedGames?: number };
 }
 
 export interface Prefs {

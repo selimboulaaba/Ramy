@@ -1,17 +1,64 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useSession } from '../lib/session';
-import { Avatar, Modal, ZelligeBand, toast } from '../components/ui';
+import { ActionField, Avatar, Button, Chip, LinkButton, Modal, PageHeader, Panel, Segmented, ZelligeBand, confirmDialog, toast } from '../components/ui';
 import { VoiceControls } from '../components/VoiceControls';
 import { QrCode } from '../components/QrCode';
 import { SettingsForm } from '../components/SettingsForm';
 import type { ChatMsg, RoomPayload, VoiceApi } from './Room';
 import { Icon } from '../components/Icon';
+import { InviteFriends } from '../components/Invites';
+import { useFriends } from '../lib/friends';
+import { ApiError, api } from '../lib/api';
 
 export function Lobby({ room, chat, onLeave, voice }: { room: RoomPayload; chat: ChatMsg[]; onLeave: () => void; voice: VoiceApi }) {
   const { t, socket, user } = useSession();
   const [copied, setCopied] = useState(false);
   const [msg, setMsg] = useState('');
   const [qr, setQr] = useState(false);
+  const [inviting, setInviting] = useState(false);
+  const { data: friends, reload: reloadFriends } = useFriends();
+  const [befriending, setBefriending] = useState<string | null>(null);
+
+  // say it out loud when the host role changes hands
+  const prevHost = useRef(room.hostId);
+  useEffect(() => {
+    if (prevHost.current === room.hostId) return;
+    prevHost.current = room.hostId;
+    const name = room.seats.find((s) => s?.userId === room.hostId)?.name;
+    if (room.hostId === user!.id) toast(t('youAreHost'), 'ok');
+    else if (name) toast(t('newHost', { name }), 'ok');
+  }, [room.hostId, room.seats, user, t]);
+
+  const relation = (id: string) =>
+    !friends ? 'unknown'
+    : friends.friends.some((f) => f.id === id) ? 'friend'
+    : friends.outgoing.some((f) => f.id === id) ? 'sent'
+    : friends.incoming.some((f) => f.id === id) ? 'incoming'
+    : 'none';
+
+  const befriend = async (id: string, accept: boolean) => {
+    setBefriending(id);
+    try {
+      if (accept) await api(`/api/friends/${id}/accept`, { method: 'POST' });
+      else await api('/api/friends/request', { body: { userId: id } });
+      toast(accept ? t('friendAdded', { name: room.seats.find((s) => s?.userId === id)?.name ?? '' }) : t('requestSent'), 'ok');
+      await reloadFriends();
+    } catch (e) {
+      toast(t(e instanceof ApiError ? e.code : 'ERROR'));
+    } finally {
+      setBefriending(null);
+    }
+  };
+
+  const makeHost = async (seat: number, name: string) => {
+    const ok = await confirmDialog({ title: t('makeHost'), message: t('makeHostConfirm', { name }), confirmLabel: t('makeHost'), cancelLabel: t('cancel'), tone: 'gold', icon: 'crown' });
+    if (ok) socket?.emit('room:host', seat, (r: { error?: string | null }) => r?.error && toast(t(r.error)));
+  };
+
+  const kick = async (seat: number, name: string) => {
+    const ok = await confirmDialog({ title: t('kick'), message: t('kickConfirm', { name }), confirmLabel: t('kick'), cancelLabel: t('cancel'), tone: 'danger' });
+    if (ok) socket?.emit('room:kick', seat);
+  };
   const isHost = room.hostId === user!.id;
   const mySeat = room.seats.findIndex((s) => s?.userId === user!.id);
   const seated = room.seats.filter(Boolean).length;
@@ -48,19 +95,36 @@ export function Lobby({ room, chat, onLeave, voice }: { room: RoomPayload; chat:
 
   return (
     <div className="page lobby">
-      <header className="page-head">
-        <button className="back" onClick={onLeave} aria-label={t('leave')}><Icon name="back" /></button>
-        <h2 className="grow">{t('lobby')}</h2>
-        <VoiceControls voice={voice} />
-      </header>
+      <PageHeader title={t('lobby')} back={onLeave} backLabel={t('leave')} actions={<VoiceControls voice={voice} />} />
 
       <div className="room-code-card">
         <div className="muted small">{t('roomCode')}</div>
         <div className="room-code">{room.code}</div>
+        {isHost ? (
+          <div className="visibility-row">
+            <Segmented
+              label={t('whoCanJoin')}
+              value={room.isPublic ? 'public' : 'private'}
+              onChange={(v) => socket?.emit('room:public', v === 'public')}
+              options={[
+                { value: 'private', label: <><Icon name="lock" size={15} /> {t('roomPrivate')}</> },
+                { value: 'public', label: <><Icon name="globe" size={15} /> {t('roomPublic')}</> },
+              ]}
+            />
+            <p className="muted small">{room.isPublic ? t('roomPublicHint') : t('roomPrivateHint')}</p>
+          </div>
+        ) : (
+          <span className={`vis-badge ${room.isPublic ? 'public' : ''}`}>
+            <Icon name={room.isPublic ? 'globe' : 'lock'} size={14} /> {room.isPublic ? t('roomPublic') : t('roomPrivate')}
+          </span>
+        )}
+        <Button variant="gold" icon="users" className="invite-cta" onClick={() => setInviting(true)}>
+          {t('inviteFriends')}
+        </Button>
         <div className="row center">
-          <button className="btn whatsapp" onClick={share}><Icon name="whatsapp" /> {t('shareWhatsApp')}</button>
-          <button className="btn ghost" onClick={copy}><Icon name={copied ? 'check' : 'link'} /> {copied ? t('copied') : t('copyLink')}</button>
-          <button className="btn ghost" onClick={() => setQr(true)}><Icon name="qr" /> {t('qrInvite')}</button>
+          <Button variant="whatsapp" icon="whatsapp" onClick={share}>{t('shareWhatsApp')}</Button>
+          <Button variant="ghost" icon={copied ? 'check' : 'link'} onClick={copy}>{copied ? t('copied') : t('copyLink')}</Button>
+          <Button variant="ghost" icon="qr" onClick={() => setQr(true)}>{t('qrInvite')}</Button>
         </div>
       </div>
       <ZelligeBand />
@@ -80,8 +144,27 @@ export function Lobby({ room, chat, onLeave, voice }: { room: RoomPayload; chat:
                     {s.name}
                     {s.userId === room.hostId && <span className="host-crown" title={t('host')}><Icon name="crown" size={15} /></span>}
                   </div>
+                  {!s.isBot && s.userId && s.userId !== user!.id && (() => {
+                    const rel = relation(s.userId);
+                    return (
+                      <div className="seat-actions">
+                        {rel === 'friend' && <span className="seat-tag"><Icon name="users" size={14} /> {t('isFriend')}</span>}
+                        {rel === 'sent' && <span className="seat-tag muted">{t('requestSent')}</span>}
+                        {(rel === 'none' || rel === 'incoming') && (
+                          <Chip icon={rel === 'incoming' ? 'check' : 'plus'} iconSize={14} disabled={befriending === s.userId} onClick={() => befriend(s.userId!, rel === 'incoming')}>
+                            {rel === 'incoming' ? t('accept') : t('sendRequest')}
+                          </Chip>
+                        )}
+                        {isHost && (
+                          <Chip icon="crown" iconSize={14} onClick={() => makeHost(i, s.name)}>
+                            {t('makeHost')}
+                          </Chip>
+                        )}
+                      </div>
+                    );
+                  })()}
                   {isHost && s.userId !== user!.id && (
-                    <button className="link-btn small" onClick={() => socket?.emit('room:kick', i)}>{t('kick')}</button>
+                    <LinkButton className="small" onClick={() => kick(i, s.name)}>{t('kick')}</LinkButton>
                   )}
                 </>
               ) : (
@@ -89,8 +172,8 @@ export function Lobby({ room, chat, onLeave, voice }: { room: RoomPayload; chat:
                   <div className="seat-empty-ico"><Icon name="seat" size={28} /></div>
                   <div className="muted small">{t('emptySeat')}</div>
                   <div className="row center">
-                    {mySeat >= 0 && <button className="chip" onClick={() => socket?.emit('room:seat', i)}>{t('sitHere')}</button>}
-                    {isHost && <button className="chip" onClick={() => socket?.emit('room:addBot', i)}>{t('addBot')}</button>}
+                    {mySeat >= 0 && <Chip onClick={() => socket?.emit('room:seat', i)}>{t('sitHere')}</Chip>}
+                    {isHost && <Chip icon="robot" iconSize={14} onClick={() => socket?.emit('room:addBot', i)}>{t('addBot').replace(/^\+\s*/, '')}</Chip>}
                   </div>
                 </>
               )}
@@ -100,34 +183,45 @@ export function Lobby({ room, chat, onLeave, voice }: { room: RoomPayload; chat:
       </div>
 
       {isHost ? (
-        <button className="btn gold big" disabled={seated < 2 || (teams && seated !== 4)} onClick={start}>
-          <Icon name="play" /> {t('start')}
-        </button>
+        <Button variant="gold" size="lg" icon="play" disabled={seated < 2 || (teams && seated !== 4)} onClick={start}>
+          {t('start')}
+        </Button>
       ) : (
         <p className="center muted waiting">{mySeat < 0 ? t('spectating') : t('waitingHost')}</p>
       )}
 
-      <section className="panel">
-        <h3>{t('settings')}</h3>
+      <Panel title={t('settings')}>
         <SettingsForm settings={room.settings} editable={isHost} seated={Math.max(2, humansSeated)} onChange={(s) => socket?.emit('room:settings', s)} />
-      </section>
+      </Panel>
 
-      <section className="panel lobby-chat">
-        <h3>{t('chat')}</h3>
+      <Panel title={t('chat')} className="lobby-chat">
         <div className="chat-log">
           {chat.length === 0 && <p className="muted small chat-empty">{t('chatEmpty')}</p>}
           {chat.slice(-8).map((m) => (
             <div key={m.id} className="chat-line"><b>{m.name}:</b> {m.text}</div>
           ))}
         </div>
-        <div className="row">
-          <input className="input" value={msg} maxLength={200} placeholder={t('chatPlaceholder')} aria-label={t('chat')} onChange={(e) => setMsg(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && sendChat()} />
-          <button className="btn secondary" onClick={sendChat}>{t('send')}</button>
-        </div>
-      </section>
+        <ActionField
+          value={msg}
+          onValue={setMsg}
+          maxLength={200}
+          placeholder={t('chatPlaceholder')}
+          enterKeyHint="send"
+          canSubmit={!!msg.trim()}
+          onSubmit={sendChat}
+          actionLabel={t('send')}
+        />
+      </Panel>
 
-      <button className="btn danger ghost" onClick={onLeave}>{t('leave')}</button>
+      <Button variant="dangerGhost" onClick={onLeave}>{t('leave')}</Button>
 
+      {inviting && (
+        <InviteFriends
+          roomCode={room.code}
+          seatedIds={room.seats.flatMap((s) => (s?.userId ? [s.userId] : []))}
+          onClose={() => setInviting(false)}
+        />
+      )}
       {qr && (
         <Modal onClose={() => setQr(false)} title={t('qrInvite')}>
           <div className="qr-sheet">

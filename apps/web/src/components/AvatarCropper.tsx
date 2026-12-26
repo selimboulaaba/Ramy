@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type PointerEvent as RPointerEvent, type WheelEvent } from 'react';
 import { useSession } from '../lib/session';
-import { Modal } from './ui';
+import { Button, Modal, Slider } from './ui';
 import { Icon } from './Icon';
 import { observeSize } from '../lib/compat';
 
@@ -122,14 +122,14 @@ export function AvatarCropper({ file, onCancel, onSave }: { file: File; onCancel
       <p className="muted small center">{t('cropHint')}</p>
       <div className="crop-zoom">
         <Icon name="minus" size={18} />
-        <input type="range" className="slider" min={1} max={4} step={0.01} value={zoom} onChange={(e) => setZoomClamped(Number(e.target.value))} aria-label="zoom" />
+        <Slider min={1} max={4} step={0.01} value={zoom} onChange={setZoomClamped} label="zoom" />
         <Icon name="plus" size={18} />
       </div>
       <div className="row center">
-        <button className="btn ghost" onClick={onCancel}>{t('cancel')}</button>
-        <button className="btn primary" disabled={!img || saving} onClick={save}>
-          <Icon name="check" /> {t('save')}
-        </button>
+        <Button variant="ghost" onClick={onCancel}>{t('cancel')}</Button>
+        <Button icon="check" disabled={!img} loading={saving} onClick={save}>
+          {t('save')}
+        </Button>
       </div>
     </Modal>
   );

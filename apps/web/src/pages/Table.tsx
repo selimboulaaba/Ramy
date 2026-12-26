@@ -6,21 +6,21 @@ import {
 } from '@ramy/engine';
 import { useSession } from '../lib/session';
 import { tableById } from '../lib/themes';
-import { REACTIONS } from '../lib/i18n';
 import { buzz, sfx } from '../lib/sound';
 import { flyFrom, ghostFly } from '../lib/motion';
 import { observeSize } from '../lib/compat';
 import { startAmbience, stopAmbience } from '../lib/sound';
 import { explainInvalid, smartOrder } from '../lib/hand';
-import { Standings, RoundTable } from '../components/Standings';
 import { VoiceControls } from '../components/VoiceControls';
 import { NotifBanner } from '../components/NotifSetting';
 import { Card, CardBack } from '../components/Card';
-import { Avatar, Modal, Segmented, toast } from '../components/ui';
+import { Avatar, Button, Chip, IconButton, Pressable, Segmented, Sheet, toast } from '../components/ui';
 import { Icon } from '../components/Icon';
 import { Appearance } from '../components/Appearance';
 import { SettingsForm } from '../components/SettingsForm';
-import { Confetti } from '../components/Confetti';
+import { Opponent, positionOf } from '../components/table/Opponent';
+import { RoundEnd, Scores } from '../components/table/RoundEnd';
+import { ChatPanel } from '../components/table/ChatPanel';
 import type { ChatMsg, Reaction, RoomPayload, VoiceApi } from './Room';
 
 const SUIT_ORDER = { S: 0, H: 1, C: 2, D: 3 } as const;
@@ -31,30 +31,30 @@ const rankSort = (a: CardT, b: CardT) => (isJoker(a) !== isJoker(b) ? (isJoker(a
 const SUIT_CHAR = { S: '♠', H: '♥', D: '♦', C: '♣' } as const;
 const cardText = (c: CardT) => (isJoker(c) ? '★' : `${rankLabel(c.rank)}${SUIT_CHAR[c.suit!]}`);
 
-function useNow(active: boolean) {
-  const [now, setNow] = useState(Date.now());
+/** Whole seconds left before `deadline`; the table re-renders only when the number changes (cheap phones). */
+function useSecondsLeft(deadline: number | null) {
+  const calc = () => (deadline ? Math.max(0, Math.ceil((deadline - Date.now()) / 1000)) : null);
+  const [secs, setSecs] = useState(calc);
   useEffect(() => {
-    if (!active) return;
-    const id = setInterval(() => setNow(Date.now()), 250);
+    setSecs(calc());
+    if (!deadline) return;
+    const id = setInterval(() => setSecs(calc()), 250);
     return () => clearInterval(id);
-  }, [active]);
-  return now;
+  }, [deadline]);
+  return secs;
 }
 
-/** Where each opponent sits on screen, relative to me (turn order goes counter-clockwise). */
-function positionOf(rel: number, n: number): 'top' | 'left' | 'right' {
-  if (n === 2) return 'top';
-  if (n === 3) return rel === 1 ? 'right' : 'left';
-  return rel === 1 ? 'right' : rel === 2 ? 'top' : 'left';
-}
-
-export function Table({ room, view, chat, reactions, voice, onLeave }: {
+/**
+ * The game table. `offline` is a solo game on this phone (no voice, chat or nudges).
+ */
+export function Table({ room, view, chat, reactions, voice, onLeave, offline = false }: {
   room: RoomPayload;
   view: GameView;
   chat: ChatMsg[];
   reactions: Reaction[];
   voice: VoiceApi;
   onLeave: () => void;
+  offline?: boolean;
 }) {
   const { t, socket, prefs, user } = useSession();
   const theme = tableById(prefs.table);
@@ -69,6 +69,7 @@ export function Table({ room, view, chat, reactions, voice, onLeave }: {
   const [staged, setStaged] = useState<string[][]>([]);
   const [fresh, setFresh] = useState<string | null>(null);
   const [panel, setPanel] = useState<null | 'scores' | 'chat' | 'menu'>(null);
+  const closePanel = useCallback(() => setPanel(null), []);
   const [menuTab, setMenuTab] = useState<'look' | 'rules'>('look');
   const [groups, setGroups] = useState<Map<string, number> | null>(null);
   const [shake, setShake] = useState(0);
@@ -240,8 +241,7 @@ export function Table({ room, view, chat, reactions, voice, onLeave }: {
   }, [chat, panel, user]);
 
   // ---- countdown ----
-  const now = useNow(!!room.deadline);
-  const secsLeft = room.deadline ? Math.max(0, Math.ceil((room.deadline - now) / 1000)) : null;
+  const secsLeft = useSecondsLeft(room.deadline);
   useEffect(() => {
     if (myTurn && secsLeft !== null && secsLeft <= 5 && secsLeft > 0) sfx.tick();
   }, [secsLeft, myTurn]);
@@ -499,12 +499,12 @@ export function Table({ room, view, chat, reactions, voice, onLeave }: {
       <div className="felt" style={{ background: theme.felt, ['--my-h' as string]: `${myH}px` }}>
         {/* top bar */}
         <div className="topbar">
-          <button className="icon-btn" onClick={() => setPanel('menu')} aria-label={t('settingsTitle')}>
-            <Icon name="menu" />
-          </button>
+          <IconButton icon="menu" label={t('settingsTitle')} onClick={() => setPanel('menu')} />
           <div className="topbar-info">
             <span className="info-strip">
-              <b>{room.code}</b>
+              {offline ? <span className="info-solo"><Icon name="robot" size={13} /> {t('soloTitle')}</span>
+                : room.kind === 'daily' ? <span className="info-solo"><Icon name="calendar" size={13} /> {t('daily')}</span>
+                : <b>{room.code}</b>}
               <span className="sep" />
               <span>{t('round', { n: view.round })}</span>
               <span className="sep hide-sm" />
@@ -513,17 +513,12 @@ export function Table({ room, view, chat, reactions, voice, onLeave }: {
               </span>
             </span>
           </div>
-          <VoiceControls voice={voice} onFelt />
-          <button className="icon-btn" onClick={() => setPanel('scores')} aria-label={t('scores')}>
-            <Icon name="trophy" />
-          </button>
-          <button className="icon-btn" onClick={() => setPanel('chat')} aria-label={t('chat')}>
-            <Icon name="chat" />
-            {unread > 0 && <span className="badge-dot">{unread}</span>}
-          </button>
+          {!offline && <VoiceControls voice={voice} onFelt />}
+          <IconButton icon="trophy" label={t('scores')} onClick={() => setPanel('scores')} />
+          {!offline && <IconButton icon="chat" label={t('chat')} badge={unread} onClick={() => setPanel('chat')} />}
         </div>
 
-        {me >= 0 && <NotifBanner />}
+        {me >= 0 && !offline && <NotifBanner />}
 
         {/* opponents */}
         {others.map(({ p, pos }) => (
@@ -536,7 +531,6 @@ export function Table({ room, view, chat, reactions, voice, onLeave }: {
             total={s.teams ? null : view.totals[p.seat]}
             seat={room.seats[p.seat]}
             reaction={reactFor(p.seat)?.id}
-            prefs={prefs}
             partner={s.teams && me >= 0 && p.team === view.players[me].team}
             speaking={!!room.seats[p.seat]?.userId && voice.snap.speaking.includes(room.seats[p.seat]!.userId!)}
             inVoice={!!room.seats[p.seat]?.userId && voice.snap.peers.includes(room.seats[p.seat]!.userId!)}
@@ -613,10 +607,10 @@ export function Table({ room, view, chat, reactions, voice, onLeave }: {
               ) : (
                 <div className="status">{status}</div>
               )}
-              {!myTurn && !roundOver && view.players[view.turn] && !view.players[view.turn].isBot && view.turn !== me && (
-                <button className="chip nudge-chip" onClick={nudge}>
-                  <Icon name="bell" size={15} /> {t('nudge')}
-                </button>
+              {!offline && !myTurn && !roundOver && view.players[view.turn] && !view.players[view.turn].isBot && view.turn !== me && (
+                <Chip icon="bell" className="nudge-chip" onClick={nudge}>
+                  {t('nudge')}
+                </Chip>
               )}
               {secsLeft !== null && view.turn === me && !roundOver && (
                 <span className={`timer ${secsLeft <= 10 ? 'low' : ''}`}>
@@ -626,52 +620,46 @@ export function Table({ room, view, chat, reactions, voice, onLeave }: {
               <div className="hand-pts" title={t('handLabel')}>
                 {t('handLabel')} <b className="num">{handPoints}</b>
               </div>
-              <button className="my-total" onClick={() => setPanel('scores')} title={t('scores')}>
+              <Pressable className="my-total" onClick={() => setPanel('scores')} title={t('scores')}>
                 {t('total')} <b className="num">{view.teamTotals && view.players[me].team !== null ? view.teamTotals[view.players[me].team!] : view.totals[me]}</b>
-              </button>
+              </Pressable>
             </div>
 
             {staged.length > 0 && (
               <div className="staging">
                 {staged.map((g, i) => (
-                  <div key={i} className="meld staged" onClick={() => setStaged((st) => st.filter((_, j) => j !== i))}>
+                  <Pressable key={i} className="meld staged" aria-label={t('clearStaging')} onClick={() => setStaged((st) => st.filter((_, j) => j !== i))}>
                     {g.map((id) => byId.get(id) && <Card key={id} card={byId.get(id)!} prefs={prefs} className="mini" />)}
                     <span className="staged-pts">{stagedShapes[i]?.points}</span>
-                  </div>
+                  </Pressable>
                 ))}
                 <div className={`staging-total ${canOpen ? 'ok' : ''}`}>{t('needToOpen', { n: stagedPoints, need: s.openingPoints })}</div>
               </div>
             )}
 
             <div className="actions">
-              <button className="chip icon-chip" onClick={() => sortBy(suitSort)} aria-label={t('sortSuit')} title={t('sortSuit')}>
-                <Icon name="sortSuit" size={17} />
-              </button>
-              <button className="chip icon-chip" onClick={() => sortBy(rankSort)} aria-label={t('sortRank')} title={t('sortRank')}>
-                <Icon name="sortRank" size={17} />
-              </button>
-              <button className={`chip icon-chip ${groups ? 'on' : ''}`} onClick={smartSort} aria-label={t('smartSort')} title={t('smartSort')}>
-                <Icon name="group" size={17} />
-              </button>
+              <Chip icon="sortSuit" iconSize={17} label={t('sortSuit')} onClick={() => sortBy(suitSort)} />
+              <Chip icon="sortRank" iconSize={17} label={t('sortRank')} onClick={() => sortBy(rankSort)} />
+              <Chip icon="group" iconSize={17} label={t('smartSort')} active={!!groups} onClick={smartSort} />
               {myTurn && view.phase === 'play' && (
                 <>
-                  <button className="chip icon-chip" onClick={hint} title="hint" aria-label="hint"><Icon name="bulb" size={17} /></button>
-                  {selShape && opened && <button className="btn primary sm" disabled={busy} onClick={layDown}><Icon name="layDown" size={16} /> {t('meld')} <span className="num">{selShape.points}</span></button>}
-                  {selShape && !opened && <button className="btn secondary sm" onClick={stage}><Icon name="plus" size={16} /> {t('addGroup')} <span className="num">{selShape.points}</span></button>}
+                  <Chip icon="bulb" iconSize={17} label={t('hint')} onClick={hint} />
+                  {selShape && opened && <Button size="sm" icon="layDown" disabled={busy} onClick={layDown}>{t('meld')} <span className="num">{selShape.points}</span></Button>}
+                  {selShape && !opened && <Button size="sm" variant="secondary" icon="plus" onClick={stage}>{t('addGroup')} <span className="num">{selShape.points}</span></Button>}
                   {goOut && (
-                    <button className="btn gold sm go-out" disabled={busy} onClick={() => send(goOut)}>
-                      <Icon name="flag" size={16} /> {t('goOut')}
-                    </button>
+                    <Button size="sm" variant="gold" icon="flag" className="go-out" disabled={busy} onClick={() => send(goOut)}>
+                      {t('goOut')}
+                    </Button>
                   )}
                   {selCards.length >= 3 && !selShape && (() => {
                     const why = explainInvalid(selCards, s);
                     return why ? <span className="chip bad why"><Icon name="close" size={14} /> {t(why.key, why.vars)}</span> : null;
                   })()}
-                  {!opened && staged.length > 0 && <button className="btn gold sm" disabled={busy || !canOpen} onClick={openNow}><Icon name="layDown" size={16} /> {t('openNow', { n: stagedPoints })}</button>}
-                  {!opened && staged.length > 0 && <button className="chip" onClick={() => setStaged([])}><Icon name="undo" size={15} /> {t('clearStaging')}</button>}
-                  {selected.length === 1 && <button className="btn danger sm" disabled={busy} onClick={() => discard()}><Icon name="discard" size={16} /> {t('discard')}</button>}
+                  {!opened && staged.length > 0 && <Button size="sm" variant="gold" icon="layDown" disabled={busy || !canOpen} onClick={openNow}>{t('openNow', { n: stagedPoints })}</Button>}
+                  {!opened && staged.length > 0 && <Chip icon="undo" onClick={() => setStaged([])}>{t('clearStaging')}</Chip>}
+                  {selected.length === 1 && <Button size="sm" variant="danger" icon="discard" disabled={busy} onClick={() => discard()}>{t('discard')}</Button>}
                   {view.took && view.hand.some((c) => c.id === view.took) && (
-                    <button className="chip" onClick={() => send({ type: 'returnDiscard' })}><Icon name="undo" size={15} /> {t('returnCard')}</button>
+                    <Chip icon="undo" onClick={() => send({ type: 'returnDiscard' })}>{t('returnCard')}</Chip>
                   )}
                 </>
               )}
@@ -712,17 +700,10 @@ export function Table({ room, view, chat, reactions, voice, onLeave }: {
       {roundOver && lastRound && (
         <RoundEnd view={view} room={room} onLeave={onLeave} secsLeft={secsLeft} />
       )}
-      {panel === 'scores' && <Scores view={view} room={room} onClose={() => setPanel(null)} />}
-      {panel === 'chat' && <ChatPanel chat={chat} onClose={() => setPanel(null)} />}
+      {panel === 'scores' && <Scores view={view} room={room} onClose={closePanel} />}
+      {panel === 'chat' && <ChatPanel chat={chat} onClose={closePanel} />}
       {panel === 'menu' && (
-        <div className="drawer-bg" onClick={() => setPanel(null)}>
-          <div className="drawer settings-sheet" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={t('settingsTitle')}>
-            <div className="sheet-head">
-              <h3>{t('settingsTitle')}</h3>
-              <button className="icon-btn plain" onClick={() => setPanel(null)} aria-label="close">
-                <Icon name="close" />
-              </button>
-            </div>
+        <Sheet title={t('settingsTitle')} className="settings-sheet" onClose={closePanel}>
             <Segmented
               value={menuTab}
               onChange={setMenuTab}
@@ -738,186 +719,11 @@ export function Table({ room, view, chat, reactions, voice, onLeave }: {
                 <SettingsForm settings={s} editable={false} seated={n} onChange={() => {}} />
               )}
             </div>
-            <button className="btn ghost" onClick={onLeave}>
-              <Icon name="home" /> {t('backHome')}
-            </button>
-          </div>
-        </div>
+            <Button variant="ghost" icon="home" onClick={onLeave}>
+              {t('backHome')}
+            </Button>
+        </Sheet>
       )}
-    </div>
-  );
-}
-
-function Opponent({ p, pos, active, secsLeft, total, seat, reaction, prefs, partner, speaking, inVoice, chatText }: {
-  p: PlayerView;
-  pos: 'top' | 'left' | 'right';
-  active: boolean;
-  secsLeft: number | null;
-  total: number | null;
-  seat: RoomPayload['seats'][number];
-  reaction?: string;
-  prefs: ReturnType<typeof useSession>['prefs'];
-  partner: boolean;
-  speaking: boolean;
-  inVoice: boolean;
-  chatText?: string;
-}) {
-  const { t } = useSession();
-  const count = p.handCount;
-  // keep speech bubbles inside the screen: side players' bubbles open towards the middle
-  const anchor = pos === 'left' ? 'anchor-left' : pos === 'right' ? 'anchor-right' : '';
-  const [, tick] = useState(0);
-  useEffect(() => {
-    if (!seat?.awaySince || seat.botPlaying) return;
-    const id = setInterval(() => tick((x) => x + 1), 1000);
-    return () => clearInterval(id);
-  }, [seat?.awaySince, seat?.botPlaying]);
-  const reconnectLeft = seat?.awaySince && !seat.botPlaying ? Math.max(0, Math.ceil((seat.awaySince + 25_000 - Date.now()) / 1000)) : null;
-  // fan every card the player holds; spread narrows as the hand grows
-  const spread = Math.min(7, 70 / Math.max(count, 1));
-  return (
-    <div data-seat={p.seat} className={`opponent ${pos} ${active ? 'active' : ''} ${speaking ? 'speaking' : ''} ${seat && !seat.online ? 'away' : ''} ${partner ? 'partner' : ''} ${p.team !== null ? `team-${p.team === 0 ? 'A' : 'B'}` : ''}`}>
-      <div className="opp-avatar">
-        <Avatar id={seat?.userId ?? null} name={p.name} ver={seat?.avatarVer} size={44} bot={p.isBot} />
-        {active && secsLeft !== null && <span className="opp-timer">{secsLeft}</span>}
-        {seat && !seat.online && <span className="away-dot" />}
-        {inVoice && <span className="voice-dot"><Icon name="mic" size={11} strokeWidth={2.4} /></span>}
-        {p.opened && <span className="opened-tick"><Icon name="check" size={11} strokeWidth={3} /></span>}
-        {reaction ? <div className={`bubble ${anchor}`}>{reaction}</div> : chatText ? <div className={`bubble chat ${anchor}`}>{chatText}</div> : null}
-      </div>
-      <div className="opp-meta">
-        <span className="opp-name">{p.name}</span>
-        {total !== null && <span className="opp-total num">{total}</span>}
-      </div>
-      {seat?.botPlaying ? (
-        <div className="presence-tag bot"><Icon name="robot" size={12} /> {t('botPlaying')}</div>
-      ) : reconnectLeft !== null ? (
-        <div className="presence-tag">{t('reconnecting', { n: reconnectLeft })}</div>
-      ) : null}
-      <div className="opp-fan" aria-label={`${count}`}>
-        {Array.from({ length: count }, (_, i) => {
-          const angle = (i - (count - 1) / 2) * spread;
-          return (
-            <CardBack
-              key={i}
-              deck={(i % 2) as 0 | 1}
-              prefs={prefs}
-              className="fan-card"
-              style={{ transform: `translateX(-50%) rotate(${angle}deg)`, zIndex: i }}
-            />
-          );
-        })}
-        <span className="opp-count num">{count}</span>
-      </div>
-    </div>
-  );
-}
-
-function RoundEnd({ view, room, onLeave, secsLeft }: { view: GameView; room: RoomPayload; onLeave: () => void; secsLeft: number | null }) {
-  const { t, socket, user } = useSession();
-  const r = view.history[view.history.length - 1];
-  const over = view.phase === 'gameEnd';
-  const isHost = room.hostId === user!.id;
-  const iWon = over && view.me >= 0 && !!view.winners?.includes(view.me);
-  const amReady = room.ready.includes(user!.id);
-  const winnerName = r.winner !== null ? (r.winner === view.me ? t('you') : view.players[r.winner].name) : null;
-  const gameWinners = (view.winners ?? []).map((w) => (w === view.me ? t('you') : view.players[w].name)).join(' & ');
-
-  useEffect(() => {
-    if (iWon) sfx.win();
-  }, [iWon]);
-
-  return (
-    <div className="modal-bg">
-      {over && iWon && <Confetti />}
-      <div className="modal round-end">
-        <h2 className="round-title">{over ? t('gameOver') : t('round', { n: r.round }) + ' · ' + t('roundOver')}</h2>
-        <div className="winner-banner">
-          {over ? (
-            <>
-              <Icon name="trophy" size={22} />{' '}
-              {view.settings.teams ? t('teamWins', { team: view.winners?.[0] !== undefined && view.winners[0] % 2 === 0 ? 'A' : 'B' }) : t('winsGame', { name: gameWinners })}
-            </>
-          ) : winnerName ? (
-            <>
-              {r.winner === view.me ? t('youWinRound') : t('wins', { name: winnerName })} {r.rami && <span className="rami-badge">{t('rami')}</span>}
-            </>
-          ) : (
-            t('blocked')
-          )}
-        </div>
-        <Standings view={view} room={room} showHands />
-        {over ? (
-          <div className="row center">
-            {isHost && <button className="btn gold" onClick={() => socket?.emit('room:rematch')}><Icon name="undo" /> {t('rematch')}</button>}
-            <button className="btn ghost" onClick={onLeave}><Icon name="home" /> {t('backHome')}</button>
-          </div>
-        ) : (
-          <div className="stack center">
-            <button className="btn primary" disabled={amReady} onClick={() => socket?.emit('room:ready')}>
-              {amReady && <Icon name="check" />} {t('ready')}
-            </button>
-            {secsLeft !== null && <div className="muted small">{t('nextIn', { n: secsLeft })}</div>}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-function Scores({ view, room, onClose }: { view: GameView; room: RoomPayload; onClose: () => void }) {
-  const { t } = useSession();
-  return (
-    <Modal onClose={onClose} className="wide" title={t('scores')}>
-      <Standings view={view} room={room} />
-      {view.history.length > 0 && <RoundTable view={view} />}
-    </Modal>
-  );
-}
-
-function ChatPanel({ chat, onClose }: { chat: ChatMsg[]; onClose: () => void }) {
-  const { t, socket, user } = useSession();
-  const [msg, setMsg] = useState('');
-  const logRef = useRef<HTMLDivElement>(null);
-  // keep the newest message in view, scrolling only the message list (never the table behind it)
-  useEffect(() => {
-    const el = logRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [chat.length]);
-  const send = () => {
-    if (!msg.trim()) return;
-    socket?.emit('chat', msg);
-    setMsg('');
-  };
-  return (
-    <div className="drawer-bg" onClick={onClose}>
-      <div className="drawer chat-drawer" onClick={(e) => e.stopPropagation()} role="dialog" aria-label={t('chat')}>
-        <div className="sheet-head">
-          <h3>{t('chat')}</h3>
-          <button className="icon-btn plain" onClick={onClose} aria-label="close">
-            <Icon name="close" />
-          </button>
-        </div>
-        <div className="reactions" onWheel={(e) => { const el = e.currentTarget; if (el.scrollWidth > el.clientWidth) el.scrollLeft += e.deltaY + e.deltaX; }}>
-          {REACTIONS.map((r) => (
-            <button key={r} className="react-btn" onClick={() => { socket?.emit('react', r); onClose(); }}>{r}</button>
-          ))}
-        </div>
-        <div className="chat-log grow" ref={logRef}>
-          {chat.length === 0 && <p className="muted center chat-empty">{t('chatEmpty')}</p>}
-          {chat.map((m) => (
-            <div key={m.id} className={`chat-line ${m.userId === user?.id ? 'mine' : ''}`}>
-              {m.userId !== user?.id && <b>{m.name}</b>}
-              <span>{m.text}</span>
-              <time className="chat-time">{new Date(m.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
-            </div>
-          ))}
-        </div>
-        <form className="row nowrap" onSubmit={(e) => { e.preventDefault(); send(); }}>
-          <input className="input" value={msg} maxLength={200} onChange={(e) => setMsg(e.target.value)} placeholder={t('chatPlaceholder')} enterKeyHint="send" />
-          <button className="btn primary" disabled={!msg.trim()}>{t('send')}</button>
-        </form>
-      </div>
     </div>
   );
 }
