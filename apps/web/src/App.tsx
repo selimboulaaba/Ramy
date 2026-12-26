@@ -19,7 +19,8 @@ const Tables = lazy(() => import('./pages/Tables').then((m) => ({ default: m.Tab
 const Daily = lazy(() => import('./pages/Daily').then((m) => ({ default: m.Daily })));
 
 function Splash({ text, onSolo }: { text?: string; onSolo?: () => void }) {
-  const { t } = useSession();
+  const { t, unreachable } = useSession();
+  if (unreachable) text = t('unreachable');
   return (
     <div className="splash">
       <img src="/pwa-192x192.png" alt="" className="splash-logo" />
@@ -28,6 +29,7 @@ function Splash({ text, onSolo }: { text?: string; onSolo?: () => void }) {
       {text && <WakingTips />}
       <Spinner />
       {/* the free server can take a minute to wake up (or there's no network): play on the phone meanwhile */}
+      {unreachable && <Button variant="gold" icon="refresh" className="splash-solo" onClick={() => location.reload()}>{t('retry')}</Button>}
       {text && onSolo && <Button variant="secondary" icon="robot" className="splash-solo" onClick={onSolo}>{t('playSoloWait')}</Button>}
     </div>
   );

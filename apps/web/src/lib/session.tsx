@@ -10,6 +10,8 @@ interface Session {
   user: Me | null;
   loading: boolean;
   waking: boolean;
+  /** still no answer from the server long after a normal wake-up: something else is wrong */
+  unreachable: boolean;
   online: boolean;
   activeRoom: string | null;
   socket: Socket | null;
@@ -53,6 +55,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<Me | null>(null);
   const [loading, setLoading] = useState(true);
   const [waking, setWaking] = useState(false);
+  const [unreachable, setUnreachable] = useState(false);
   const [online, setOnline] = useState(true);
   const [activeRoom, setActiveRoom] = useState<string | null>(null);
   const [socket, setSocket] = useState<Socket | null>(null);
@@ -109,19 +112,31 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   // Wake the (possibly sleeping) Render server as soon as the app opens
   useEffect(() => {
+    let cancelled = false;
+    const started = Date.now();
     const slow = setTimeout(() => setWaking(true), 1500);
     const ping = async (): Promise<void> => {
+      // a request can hang while the server boots: give each try 10 s, then ask again
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 10_000);
       try {
-        const r = await fetch(`${SERVER_URL}/health`);
+        const r = await fetch(`${SERVER_URL}/health`, { cache: 'no-store', signal: ctrl.signal });
         if (!r.ok) throw new Error();
       } catch {
+        if (cancelled) return;
+        // a cold start takes up to a minute; past that, say so instead of "waking up" forever
+        if (Date.now() - started > 75_000) setUnreachable(true);
         await new Promise((res) => setTimeout(res, 2500));
-        return ping();
+        if (!cancelled) return ping();
+      } finally {
+        clearTimeout(timer);
       }
     };
     ping().then(async () => {
+      if (cancelled) return;
       clearTimeout(slow);
       setWaking(false);
+      setUnreachable(false);
       try {
         await refresh();
       } catch (e: any) {
@@ -129,7 +144,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       }
       setLoading(false);
     });
-    return () => clearTimeout(slow);
+    return () => {
+      cancelled = true;
+      clearTimeout(slow);
+    };
   }, [refresh]);
 
   // One socket per logged-in user
@@ -174,6 +192,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     [user],
   );
 
-  const value: Session = { user, loading, waking, online, activeRoom, socket, prefs, t, login, logout, setUser, updatePrefs, refresh };
+  const value: Session = { user, loading, waking, unreachable, online, activeRoom, socket, prefs, t, login, logout, setUser, updatePrefs, refresh };
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

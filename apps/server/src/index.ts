@@ -10,9 +10,14 @@ import { Friends } from './friends.js';
 import { voiceRoutes } from './voice.js';
 
 const PORT = Number(process.env.PORT ?? 3001);
-const origins = (process.env.CLIENT_ORIGIN ?? 'http://localhost:5173').split(',').map((s) => s.trim()).filter(Boolean);
+const origins = (process.env.CLIENT_ORIGIN ?? 'http://localhost:5173').split(',').map((s) => s.trim().replace(/\/+$/, '')).filter(Boolean);
+// Vercel also serves each deployment at its own URL (<project>-<hash>-<team>.vercel.app, <project>-git-<branch>-…):
+// accept those for every configured *.vercel.app origin, so opening the app from the Vercel dashboard works too
+const vercelProjects = origins.map((o) => o.match(/^https:\/\/([a-z0-9-]+)\.vercel\.app$/)?.[1]).filter(Boolean) as string[];
+const isVercelDeployment = (origin: string) =>
+  vercelProjects.some((p) => origin.startsWith(`https://${p}-`) && /^https:\/\/[a-z0-9-]+\.vercel\.app$/.test(origin));
 const corsOrigin = (origin: string | undefined, cb: (err: Error | null, ok?: boolean) => void) =>
-  cb(null, !origin || origins.includes('*') || origins.includes(origin) || /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+)(:\d+)?$/.test(origin));
+  cb(null, !origin || origins.includes('*') || origins.includes(origin) || isVercelDeployment(origin) || /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+)(:\d+)?$/.test(origin));
 
 const db = await connectDb();
 const app = express();
