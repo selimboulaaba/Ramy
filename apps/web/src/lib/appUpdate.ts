@@ -1,24 +1,38 @@
 import { registerSW } from 'virtual:pwa-register';
 
+const inGame = () => !!document.querySelector('.table-page');
+/** Reloads now, or as soon as the player is no longer at a table. */
+const reloadWhenIdle = () => (inGame() ? setTimeout(reloadWhenIdle, 10_000) : location.reload());
+
 /**
- * Keeps the installed app on the latest version. A service worker serves the app from its cache, so a phone (Chrome
- * especially) could keep starting an old build long after a fix was deployed. New versions now apply by themselves,
- * just not in the middle of a game: then they wait until the player leaves the table.
+ * Keeps the installed app on the latest version. A service worker serves the app from its cache, so a browser could
+ * keep starting an old build long after a fix was deployed. A new service worker now takes over by itself
+ * (skipWaiting + clientsClaim in vite.config.ts): it must not wait for the page to allow it, because an old cached
+ * build never would. The page then reloads to run the new code, just not in the middle of a game.
  */
 export function startAppUpdates() {
   if (!('serviceWorker' in navigator)) return;
-  let waiting = false;
-  const inGame = () => !!document.querySelector('.table-page');
-  const updateSW = registerSW({
+  // on a first visit the first worker to take control is just the install; any later one is a new version
+  let firstInstall = !navigator.serviceWorker.controller;
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (firstInstall) {
+      firstInstall = false;
+      return;
+    }
+    if (reloading) return;
+    reloading = true;
+    reloadWhenIdle();
+  });
+  // a new version can remove the files of the old one: a page still on the old code reloads instead of breaking
+  window.addEventListener('vite:preloadError', (e) => {
+    e.preventDefault();
+    reloadWhenIdle();
+  });
+  registerSW({
     immediate: true,
-    onNeedRefresh() {
-      if (waiting) return;
-      waiting = true;
-      const apply = () => (inGame() ? setTimeout(apply, 10_000) : void updateSW(true));
-      apply();
-    },
     onRegisteredSW(_url, reg) {
-      // phones keep the app open for days: look for a new version every 30 minutes and when it comes back to the front
+      // the app can stay open for days: look for a new version every 30 minutes and when it comes back to the front
       if (!reg) return;
       setInterval(() => reg.update().catch(() => {}), 30 * 60_000);
       document.addEventListener('visibilitychange', () => {

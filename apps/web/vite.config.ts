@@ -17,7 +17,7 @@ export default defineConfig({
       modernPolyfills: ['es.string.replace-all', 'es.array.flat', 'es.array.flat-map', 'es.object.from-entries'],
     }),
     VitePWA({
-      // updates are applied by src/lib/appUpdate.ts (never in the middle of a game)
+      // reloading onto a new version is handled by src/lib/appUpdate.ts (never in the middle of a game)
       registerType: 'prompt',
       injectRegister: false,
       devOptions: { enabled: false },
@@ -39,6 +39,11 @@ export default defineConfig({
         ],
       },
       workbox: {
+        // a new version takes over at once: waiting for the page's permission would leave an old cached build
+        // (which never asks) stuck in front of it forever
+        skipWaiting: true,
+        clientsClaim: true,
+        cleanupOutdatedCaches: true,
         navigateFallback: '/index.html',
         // old browsers fetch their transpiled bundle on demand; don't make every phone cache it
         globIgnores: ['**/*-legacy-*.js'],
