@@ -118,7 +118,7 @@ export function Login({ onSolo }: { onSolo?: () => void }) {
               value={code}
               autoFocus
               onValue={(v) => setCode(v.replace(/\D/g, '').slice(0, 6))}
-              placeholder="••••••"
+              placeholder="123456"
             />
             {devCode && <p className="dev-code">{t('devCode', { code: devCode })}</p>}
             <Button submit size="lg" loading={busy} disabled={code.length !== 6}>

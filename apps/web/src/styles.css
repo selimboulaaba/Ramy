@@ -177,9 +177,13 @@ h1, h2, h3, h4 { margin: 0; text-wrap: balance; }
 .stack > .input, .field > .input { flex: none; }
 .input.tiny { width: 84px; flex: 0 0 84px; padding: 6px 10px; font-size: 16px; }
 /* same height as the other fields: the large code text must not stretch the box */
-.code-input { height: 48px; padding-top: 0; padding-bottom: 0; text-align: center; font-size: 24px; letter-spacing: 0.3em; font-weight: 900; font-family: var(--font-card); font-variant-numeric: tabular-nums; }
-.code-input.small { height: auto; font-size: 20px; letter-spacing: 0.25em; }
-.code-input::placeholder { letter-spacing: 0.04em; font-size: 16px; font-family: var(--font-body); font-weight: 700; }
+.code-input { height: 48px; padding-top: 0; padding-bottom: 3px; text-align: center; text-indent: 0.3em; font-size: 24px; letter-spacing: 0.3em; font-weight: 900; font-family: var(--font-card); font-variant-numeric: lining-nums tabular-nums; }
+.code-input.small { height: auto; font-size: 20px; letter-spacing: 0.25em; text-indent: 0.25em; }
+/* the example looks and sits exactly like the code that replaces it */
+.code-input::placeholder { opacity: 0.4; }
+/* here it's words (“Room code”): the field itself takes the text font while empty, so the words sit in the middle */
+.code-input.small:placeholder-shown { letter-spacing: 0.04em; text-indent: 0; font-size: 16px; font-family: var(--font-body); font-weight: 700; }
+.code-input.small::placeholder { opacity: 0.8; }
 .label { font-weight: 800; font-size: 14px; }
 
 .seg { display: inline-flex; background: var(--surface-2); border-radius: 12px; padding: 3px; gap: 2px; flex-wrap: wrap; box-shadow: inset 0 0 0 1px var(--line); }
