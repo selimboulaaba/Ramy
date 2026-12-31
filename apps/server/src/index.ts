@@ -34,6 +34,8 @@ await rooms.restore();
 const friends = new Friends(db, io, push, rooms);
 
 app.get('/health', (_req, res) => res.json({ ok: true, rooms: rooms.rooms.size }));
+// what the app asks at startup: ad blockers (EasyPrivacy) block every "onrender.com/health"
+app.get('/api/awake', (_req, res) => res.json({ ok: true }));
 app.use('/api/auth', authRoutes(db));
 
 const auth = requireAuth(db);

@@ -124,8 +124,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       const timer = setTimeout(() => ctrl.abort(), 10_000);
       const sent = Date.now();
       try {
-        const r = await fetch(`${SERVER_URL}/health`, { cache: 'no-store', signal: ctrl.signal });
-        if (!r.ok) throw new Error();
+        // not /health: ad blockers (EasyPrivacy) block every "onrender.com/health", which looked like a server that never wakes
+        // (every other try asks a second address, in case a blocklist ever catches the first)
+        const r = await fetch(`${SERVER_URL}${tries % 2 ? '/api/tables' : '/api/awake'}`, { cache: 'no-store', signal: ctrl.signal });
+        // any answer from our server means it's up, even a 404 from a version without this route
+        if (r.status >= 500) throw new Error();
       } catch {
         if (cancelled) return;
         tries++;
