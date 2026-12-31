@@ -174,10 +174,11 @@ h1, h2, h3, h4 { margin: 0; text-wrap: balance; }
 }
 .input::placeholder { color: var(--text-muted); opacity: 0.8; }
 .input:focus { border-color: var(--primary-hi); box-shadow: 0 0 0 3px rgba(20, 103, 179, 0.18); }
-.stack > .input { flex: none; }
+.stack > .input, .field > .input { flex: none; }
 .input.tiny { width: 84px; flex: 0 0 84px; padding: 6px 10px; font-size: 16px; }
-.code-input { text-align: center; font-size: 30px; letter-spacing: 0.3em; font-weight: 900; font-family: var(--font-card); font-variant-numeric: tabular-nums; }
-.code-input.small { font-size: 20px; letter-spacing: 0.25em; }
+/* same height as the other fields: the large code text must not stretch the box */
+.code-input { height: 48px; padding-top: 0; padding-bottom: 0; text-align: center; font-size: 24px; letter-spacing: 0.3em; font-weight: 900; font-family: var(--font-card); font-variant-numeric: tabular-nums; }
+.code-input.small { height: auto; font-size: 20px; letter-spacing: 0.25em; }
 .code-input::placeholder { letter-spacing: 0.04em; font-size: 16px; font-family: var(--font-body); font-weight: 700; }
 .label { font-weight: 800; font-size: 14px; }
 
