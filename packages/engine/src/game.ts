@@ -1,4 +1,4 @@
-import { type Card, type Rng, createDecks, shuffle, handTotal, isJoker } from './cards';
+import { type Card, type Rng, createDecks, shuffle, handTotal, isJoker, isTwin } from './cards';
 import { type MeldCard, type MeldType, analyzeMeld } from './melds';
 import { type GameSettings, sanitizeSettings } from './settings';
 import { findBestMelds } from './bot';
@@ -68,6 +68,8 @@ export interface GameState {
   took: string | null;
   /** Player returned the discard and must now draw from the stock. */
   discardBlocked: boolean;
+  /** Id of the top discard when it is a "deuxième" (thrown while its twin stayed in hand): the next player can't take it. */
+  deuxieme?: string | null;
   openedThisTurn: boolean;
   history: RoundResult[];
   meldSeq: number;
@@ -113,7 +115,7 @@ export type Action =
 export type ErrorCode =
   | 'NOT_YOUR_TURN' | 'WRONG_PHASE' | 'CANNOT_TAKE_DISCARD' | 'EMPTY_DISCARD' | 'CARD_NOT_IN_HAND'
   | 'INVALID_MELD' | 'OPENING_TOO_LOW' | 'OPENING_NEEDS_RUN' | 'OPENING_NEEDS_CLEAN_RUN' | 'NOT_OPENED'
-  | 'MUST_KEEP_CARD' | 'MUST_USE_TAKEN' | 'CANNOT_DISCARD_TAKEN' | 'NO_SWAP' | 'UNKNOWN_MELD' | 'BAD_ACTION' | 'CARD_IS_PLAYABLE' | 'CANNOT_GO_OUT';
+  | 'MUST_KEEP_CARD' | 'MUST_USE_TAKEN' | 'CANNOT_DISCARD_TAKEN' | 'NO_SWAP' | 'UNKNOWN_MELD' | 'BAD_ACTION' | 'CARD_IS_PLAYABLE' | 'CANNOT_GO_OUT' | 'DEUXIEME';
 
 export class RamyError extends Error {
   constructor(public code: ErrorCode, public detail?: string) {
@@ -189,6 +191,7 @@ export function startNextRound(prev: GameState, rng: Rng): GameState {
   state.turnNo = 1;
   state.phase = 'draw';
   state.seen = emptySeen(n);
+  state.deuxieme = null;
   resetTurn(state);
   pushEvent(state, { seat: state.starter, kind: 'round_start' });
   return state;
@@ -211,8 +214,13 @@ function takeFromHand(hand: Card[], ids: string[]): Card[] {
 
 const removeFromHand = (hand: Card[], ids: string[]) => hand.filter((c) => !ids.includes(c.id));
 
+/** Is the top of the discard pile a "deuxième" that can't be taken? */
+export const topIsDeuxieme = (state: GameState): boolean =>
+  !!state.deuxieme && state.discard[state.discard.length - 1]?.id === state.deuxieme;
+
 export function canTakeDiscard(state: GameState, seat: number): boolean {
   if (state.phase !== 'draw' || state.turn !== seat || state.discardBlocked || !state.discard.length) return false;
+  if (topIsDeuxieme(state)) return false;
   return state.settings.discardRule !== 'opened_only' || state.opened[seat];
 }
 
@@ -228,6 +236,7 @@ export function applyAction(prev: GameState, seat: number, action: Action, rng: 
       if (state.phase !== 'draw') throw new RamyError('WRONG_PHASE');
       if (action.from === 'discard') {
         if (!state.discard.length) throw new RamyError('EMPTY_DISCARD');
+        if (topIsDeuxieme(state)) throw new RamyError('DEUXIEME');
         if (!canTakeDiscard(state, seat)) throw new RamyError('CANNOT_TAKE_DISCARD');
         const card = state.discard.pop()!;
         hand.push(card);
@@ -343,6 +352,7 @@ export function applyAction(prev: GameState, seat: number, action: Action, rng: 
       if (!discardableCards(state, seat).some((c) => c.id === card.id)) throw new RamyError('CARD_IS_PLAYABLE');
       state.hands[seat] = removeFromHand(hand, [card.id]);
       state.discard.push(card);
+      state.deuxieme = s.noDeuxieme && state.hands[seat].some((c) => isTwin(c, card)) ? card.id : null;
       remember(state, seat, 'threw', card);
       pushEvent(state, { seat, kind: 'discard', cards: [card] });
       if (!state.hands[seat].length) return endRound(state, seat);

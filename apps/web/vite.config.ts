@@ -17,7 +17,9 @@ export default defineConfig({
       modernPolyfills: ['es.string.replace-all', 'es.array.flat', 'es.array.flat-map', 'es.object.from-entries'],
     }),
     VitePWA({
-      registerType: 'autoUpdate',
+      // updates are applied by src/lib/appUpdate.ts (never in the middle of a game)
+      registerType: 'prompt',
+      injectRegister: false,
       devOptions: { enabled: false },
       includeAssets: ['favicon.ico', 'apple-touch-icon-180x180.png', 'icon.svg', 'court/*.webp', 'push-sw.js'],
       manifest: {

@@ -92,7 +92,7 @@ export class RoomManager {
 
   async restore() {
     const rows = await this.db.query<{ code: string; data: Room }>(
-      `select code, data from rooms where updated_at > now() - interval '24 hours'`,
+      `select code, data from ramy.rooms where updated_at > now() - interval '24 hours'`,
     );
     for (const { data } of rows) {
       data.deadline = null;
@@ -102,7 +102,7 @@ export class RoomManager {
       this.rooms.set(data.code, data);
       this.schedule(data);
     }
-    await this.db.query(`delete from rooms where updated_at < now() - interval '24 hours'`);
+    await this.db.query(`delete from ramy.rooms where updated_at < now() - interval '24 hours'`);
     console.log(`[rooms] restored ${rows.length} room(s)`);
     setInterval(() => this.cleanup(), 30 * 60_000).unref();
   }
@@ -111,7 +111,7 @@ export class RoomManager {
     for (const room of this.rooms.values()) {
       if (Date.now() - room.updatedAt > ROOM_TTL_MS) {
         this.rooms.delete(room.code);
-        this.db.query('delete from rooms where code = $1', [room.code]).catch(() => {});
+        this.db.query('delete from ramy.rooms where code = $1', [room.code]).catch(() => {});
       }
     }
   }
@@ -124,7 +124,7 @@ export class RoomManager {
       setTimeout(() => {
         this.db
           .query(
-            `insert into rooms (code, data, updated_at) values ($1, $2, now())
+            `insert into ramy.rooms (code, data, updated_at) values ($1, $2, now())
              on conflict (code) do update set data = excluded.data, updated_at = now()`,
             [room.code, JSON.stringify(room)],
           )
@@ -273,7 +273,7 @@ export class RoomManager {
     }
     if (!room.seats.some((s) => s && !s.isBot)) {
       this.rooms.delete(room.code);
-      this.db.query('delete from rooms where code = $1', [room.code]).catch(() => {});
+      this.db.query('delete from ramy.rooms where code = $1', [room.code]).catch(() => {});
       return;
     }
     this.persist(room);
@@ -571,7 +571,7 @@ export class RoomManager {
     const humans = (room.seats as SeatInfo[]).map((s, seat) => ({ ...s, seat })).filter((s) => !s.isBot && s.userId);
     const players = (room.seats as SeatInfo[]).map((s, seat) => ({ name: s.name, userId: s.userId, isBot: s.isBot, total: totals[seat] }));
     const [row] = await this.db.query<{ id: string }>(
-      'insert into games (room_code, settings, players, winners, rounds) values ($1, $2, $3, $4, $5) returning id',
+      'insert into ramy.games (room_code, settings, players, winners, rounds) values ($1, $2, $3, $4, $5) returning id',
       [room.code, JSON.stringify(g.settings), JSON.stringify({ players, teamTotals: teamTotals(g) }), JSON.stringify(g.winners), g.history.length],
     );
     for (const h of humans) {
@@ -579,17 +579,17 @@ export class RoomManager {
       const roundsWon = g.history.filter((r) => r.winner === h.seat).length;
       const ramis = g.history.filter((r) => r.winner === h.seat && r.rami).length;
       await this.db.query(
-        'insert into game_players (game_id, user_id, seat, total, won) values ($1, $2, $3, $4, $5) on conflict do nothing',
+        'insert into ramy.game_players (game_id, user_id, seat, total, won) values ($1, $2, $3, $4, $5) on conflict do nothing',
         [row.id, h.userId, h.seat, totals[h.seat], won],
       );
       const [u] = await this.db.query<{ games_played: number; games_won: number; ramis: number }>(
-        `update users set games_played = games_played + 1, games_won = games_won + $2,
+        `update ramy.users set games_played = games_played + 1, games_won = games_won + $2,
          rounds_won = rounds_won + $3, ramis = ramis + $4 where id = $1 returning games_played, games_won, ramis`,
         [h.userId, won ? 1 : 0, roundsWon, ramis],
       );
       const codes = achievementsFor(g, h.seat, u);
       for (const code of codes) {
-        const [fresh] = await this.db.query('insert into achievements (user_id, code) values ($1, $2) on conflict do nothing returning code', [h.userId, code]);
+        const [fresh] = await this.db.query('insert into ramy.achievements (user_id, code) values ($1, $2) on conflict do nothing returning code', [h.userId, code]);
         if (!fresh) continue;
         for (const s of this.io.sockets.sockets.values()) {
           if (s.data.user?.id === h.userId) s.emit('achievement', { code });
@@ -605,7 +605,7 @@ export class RoomManager {
     const rated = humans.filter((h) => !room.lateJoiners?.includes(h.userId));
     if (rated.length < 2) return;
     const rows = await this.db.query<{ id: string; rating: number; rated_games: number }>(
-      'select id, rating, rated_games from users where id = any($1)',
+      'select id, rating, rated_games from ramy.users where id = any($1)',
       [rated.map((h) => h.userId)],
     );
     const team = teamTotals(g);
@@ -620,7 +620,7 @@ export class RoomManager {
     );
     for (const [userId, delta] of deltas) {
       const [u] = await this.db.query<{ rating: number }>(
-        'update users set rating = rating + $2, rated_games = rated_games + 1 where id = $1 returning rating',
+        'update ramy.users set rating = rating + $2, rated_games = rated_games + 1 where id = $1 returning rating',
         [userId, delta],
       );
       for (const s of this.io.sockets.sockets.values()) {
@@ -635,7 +635,7 @@ export class RoomManager {
     const userId = room.seats[0]?.userId;
     if (!r || !userId || !room.day) return;
     await this.db.query(
-      'insert into daily_results (day, user_id, penalty, turns, won, rami) values ($1, $2, $3, $4, $5, $6) on conflict do nothing',
+      'insert into ramy.daily_results (day, user_id, penalty, turns, won, rami) values ($1, $2, $3, $4, $5, $6) on conflict do nothing',
       [room.day, userId, r.scores[0], g.turnNo, r.winner === 0, r.winner === 0 && r.rami],
     );
     for (const s of this.io.sockets.sockets.values()) {

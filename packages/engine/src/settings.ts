@@ -28,6 +28,11 @@ export interface GameSettings {
   doubleOnRami: boolean;
   /** A card that could still be placed on a meld on the table may not be thrown away. */
   noPlayableDiscard: boolean;
+  /**
+   * "Deuxième": a card thrown while its exact twin (same rank and suit, from the other deck) is still in the thrower's
+   * hand can't be taken by the next player.
+   */
+  noDeuxieme: boolean;
   /** How well the bots in this room play. */
   botLevel: BotLevel;
 }
@@ -45,6 +50,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   turnSeconds: 60,
   doubleOnRami: true,
   noPlayableDiscard: true,
+  noDeuxieme: false,
   botLevel: 'medium',
 };
 
@@ -74,6 +80,7 @@ export function sanitizeSettings(input: Partial<GameSettings> | undefined): Game
     turnSeconds: pick(s.turnSeconds, [0, 30, 60, 90] as const, 60),
     doubleOnRami: s.doubleOnRami !== false,
     noPlayableDiscard: s.noPlayableDiscard !== false,
+    noDeuxieme: s.noDeuxieme === true,
     botLevel: pick(s.botLevel, ['easy', 'medium', 'hard'] as const, 'medium'),
   };
 }

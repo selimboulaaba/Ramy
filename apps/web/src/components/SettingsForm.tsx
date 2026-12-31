@@ -110,6 +110,9 @@ export function SettingsForm({ settings, editable, seated, onChange, hide = [] }
       <SettingRow label={t('noPlayableDiscard')}>
         <Toggle label={t('noPlayableDiscard')} disabled={d} value={settings.noPlayableDiscard} onChange={(v) => onChange({ noPlayableDiscard: v })} />
       </SettingRow>
+      <SettingRow label={t('noDeuxieme')} note={t('noDeuxiemeNote')}>
+        <Toggle label={t('noDeuxieme')} disabled={d} value={settings.noDeuxieme} onChange={(v) => onChange({ noDeuxieme: v })} />
+      </SettingRow>
       <SettingRow stacked label={t('botLevel')}>
         <Segmented
           disabled={d}

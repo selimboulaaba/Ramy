@@ -15,13 +15,13 @@ export class Push {
     let pub = process.env.VAPID_PUBLIC_KEY;
     let priv = process.env.VAPID_PRIVATE_KEY;
     if (!pub || !priv) {
-      const [row] = await this.db.query<{ value: { pub: string; priv: string } }>(`select value from kv where key = 'vapid'`);
+      const [row] = await this.db.query<{ value: { pub: string; priv: string } }>(`select value from ramy.kv where key = 'vapid'`);
       if (row) ({ pub, priv } = row.value);
       else {
         const keys = webpush.generateVAPIDKeys();
         pub = keys.publicKey;
         priv = keys.privateKey;
-        await this.db.query(`insert into kv (key, value) values ('vapid', $1) on conflict do nothing`, [JSON.stringify({ pub, priv })]);
+        await this.db.query(`insert into ramy.kv (key, value) values ('vapid', $1) on conflict do nothing`, [JSON.stringify({ pub, priv })]);
       }
     }
     webpush.setVapidDetails(process.env.VAPID_SUBJECT ?? 'mailto:ramy@example.com', pub!, priv!);
@@ -32,19 +32,19 @@ export class Push {
   async subscribe(userId: string, sub: { endpoint?: string; keys?: Record<string, string> }) {
     if (!sub?.endpoint || !sub.keys?.p256dh || !sub.keys?.auth) throw new Error('bad subscription');
     await this.db.query(
-      `insert into push_subs (endpoint, user_id, data) values ($1, $2, $3)
+      `insert into ramy.push_subs (endpoint, user_id, data) values ($1, $2, $3)
        on conflict (endpoint) do update set user_id = excluded.user_id, data = excluded.data`,
       [sub.endpoint, userId, JSON.stringify(sub)],
     );
   }
 
   async unsubscribe(endpoint: string) {
-    await this.db.query('delete from push_subs where endpoint = $1', [endpoint]);
+    await this.db.query('delete from ramy.push_subs where endpoint = $1', [endpoint]);
   }
 
   async send(userId: string, payload: { title: string; body: string; url?: string; tag?: string }) {
     if (!this.ready) return;
-    const subs = await this.db.query<{ endpoint: string; data: webpush.PushSubscription }>('select endpoint, data from push_subs where user_id = $1', [userId]);
+    const subs = await this.db.query<{ endpoint: string; data: webpush.PushSubscription }>('select endpoint, data from ramy.push_subs where user_id = $1', [userId]);
     await Promise.all(
       subs.map(async (s) => {
         try {

@@ -1,5 +1,5 @@
 import type { Card } from './cards';
-import { type GameEvent, type GameState, type Meld, type Phase, type RoundResult, canTakeDiscard, seatTotals, teamOf, teamTotals } from './game';
+import { type GameEvent, type GameState, type Meld, type Phase, type RoundResult, canTakeDiscard, seatTotals, teamOf, teamTotals, topIsDeuxieme } from './game';
 import type { GameSettings } from './settings';
 
 export interface PlayerView {
@@ -26,6 +26,8 @@ export interface GameView {
   phase: Phase;
   took: string | null;
   canTakeDiscard: boolean;
+  /** The top discard is a "deuxième": its thrower still holds the twin, so the next player can't take it. */
+  discardDeuxieme: boolean;
   settings: GameSettings;
   round: number;
   history: RoundResult[];
@@ -58,6 +60,7 @@ export function viewFor(state: GameState, me: number): GameView {
     phase: state.phase,
     took: state.turn === me ? state.took : null,
     canTakeDiscard: canTakeDiscard(state, me),
+    discardDeuxieme: topIsDeuxieme(state),
     settings: state.settings,
     round: state.round,
     history: roundOver ? state.history : state.history.map((r) => ({ ...r, hands: [] })),

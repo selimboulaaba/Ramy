@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
 import {
   type Action, type Card as CardT, type GameView, type Meld, type PlayerView,
   analyzeMeld, findBestMelds, findGoOut, findOpening, fitsOnTable, handTotal, isJoker, rankLabel,
   type GameState,
 } from '@ramy/engine';
 import { useSession } from '../lib/session';
+import type { Prefs } from '../lib/api';
 import { tableById } from '../lib/themes';
 import { buzz, sfx } from '../lib/sound';
 import { flyFrom, ghostFly } from '../lib/motion';
@@ -30,6 +31,64 @@ const rankSort = (a: CardT, b: CardT) => (isJoker(a) !== isJoker(b) ? (isJoker(a
 
 const SUIT_CHAR = { S: '♠', H: '♥', D: '♦', C: '♣' } as const;
 const cardText = (c: CardT) => (isJoker(c) ? '★' : `${rankLabel(c.rank)}${SUIT_CHAR[c.suit!]}`);
+
+/** `ids` with the item at `from` moved to `to`. */
+const moveId = (ids: string[], from: number, to: number) => {
+  const out = ids.slice();
+  out.splice(to, 0, out.splice(from, 1)[0]);
+  return out;
+};
+
+/** How much of each card shows inside a meld on the table (must match `.melds .card.mini` in the stylesheet). */
+const MELD_VISIBLE = 0.5;
+
+/**
+ * Largest card width (px) at which every meld fits in a `width` × `height` box, mirroring the CSS flow:
+ * each player's melds sit in a group box, and the groups wrap onto rows.
+ * `groups[g][m]` is the number of cards in meld m of player g.
+ */
+function fitMeldWidth(groups: number[][], width: number, height: number): number {
+  const MIN = 26;
+  const max = Math.max(MIN, Math.min(width > 700 ? 80 : 62, width / 5.2));
+  if (!groups.length || width <= 0 || height <= 0) return max;
+  const pack = (items: { w: number; h: number }[], room: number, gap: number) => {
+    let rows = 0, rowW = 0, rowH = 0, total = 0, widest = 0;
+    for (const it of items) {
+      if (rows && rowW + gap + it.w <= room) {
+        rowW += gap + it.w;
+        rowH = Math.max(rowH, it.h);
+      } else {
+        if (rows) total += rowH + gap;
+        rows++;
+        rowW = it.w;
+        rowH = it.h;
+      }
+      widest = Math.max(widest, rowW);
+    }
+    return { w: widest, h: total + rowH };
+  };
+  for (let w = max; w >= MIN; w -= 2) {
+    const boxes = groups.map((melds) => {
+      const inner = pack(melds.map((k) => ({ w: w + (k - 1) * MELD_VISIBLE * w + 6, h: w * 1.42 + 6 })), width - 21, 6);
+      return { w: inner.w + 17, h: inner.h + 32 };
+    });
+    if (pack(boxes, width - 4, 8).h + 12 <= height) return Math.floor(w);
+  }
+  return MIN;
+}
+
+/** A card in my hand: placed by a single transform, re-rendered only when its own props change. */
+const HandCard = memo(function HandCard({ card, prefs, selected, className, transform, z, onPointerDown }: {
+  card: CardT;
+  prefs: Prefs;
+  selected: boolean;
+  className: string;
+  transform: string;
+  z: number;
+  onPointerDown: (e: RPointerEvent<HTMLDivElement>) => void;
+}) {
+  return <Card card={card} prefs={prefs} selected={selected} className={className} style={{ transform, zIndex: z }} onPointerDown={onPointerDown} />;
+});
 
 /** Whole seconds left before `deadline`; the table re-renders only when the number changes (cheap phones). */
 function useSecondsLeft(deadline: number | null) {
@@ -66,7 +125,7 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
 
   const [order, setOrder] = useState<string[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
-  const [staged, setStaged] = useState<string[][]>([]);
+  const [stagedRaw, setStaged] = useState<string[][]>([]);
   const [fresh, setFresh] = useState<string | null>(null);
   const [panel, setPanel] = useState<null | 'scores' | 'chat' | 'menu'>(null);
   const closePanel = useCallback(() => setPanel(null), []);
@@ -156,6 +215,8 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
   }, [myTurn]);
 
   const byId = useMemo(() => new Map(view.hand.map((c) => [c.id, c])), [view.hand]);
+  // the new hand can arrive before the effect above prunes these (e.g. right after opening): never read a card that left
+  const staged = stagedRaw.filter((g) => g.every((id) => byId.has(id)));
   const stagedIds = staged.flat();
   const handCards = order.filter((id) => !stagedIds.includes(id)).map((id) => byId.get(id)!).filter(Boolean);
   const selCards = selected.map((id) => byId.get(id)!).filter(Boolean);
@@ -205,7 +266,8 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
       if (e.kind === 'discard') { sfx.card(); text = `${who} ✋ ${e.cards?.map(cardText).join(' ')}`; }
       if (e.kind === 'draw_stock') sfx.draw();
       if (e.kind === 'draw_discard') { sfx.draw(); text = `${who} ⤴ ${e.cards?.map(cardText).join(' ')}`; }
-      if (e.kind === 'open') { sfx.meld(); text = `${who} ⬇ ${t('opened')}! ${e.points} ${t('points')}`; }
+      // going out without opening has no opening points: say so instead of "undefined pts"
+      if (e.kind === 'open') { sfx.meld(); text = e.points != null ? `${who} ⬇ ${t('opened')}! ${e.points} ${t('points')}` : `${who} 🏁 ${t('goOut')}`; }
       if (e.kind === 'meld') sfx.meld();
       if (e.kind === 'swap') { sfx.meld(); text = `${who} ⇄ ★`; }
       if (e.kind === 'layoff') sfx.card();
@@ -279,7 +341,7 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
   const drawStock = () => myTurn && view.phase === 'draw' && send({ type: 'draw', from: 'stock' });
   const tapDiscard = () => {
     if (!myTurn) return;
-    if (view.phase === 'draw') return view.canTakeDiscard ? send({ type: 'draw', from: 'discard' }) : toast(t('CANNOT_TAKE_DISCARD'));
+    if (view.phase === 'draw') return view.canTakeDiscard ? send({ type: 'draw', from: 'discard' }) : toast(t(view.discardDeuxieme ? 'DEUXIEME' : 'CANNOT_TAKE_DISCARD'));
     if (selected.length === 1) return discard();
   };
   const discard = async (cardId = selected.length === 1 ? selected[0] : null) => {
@@ -327,8 +389,13 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
       } else toast(t('OPENING_TOO_LOW', { n: findBestMelds(hand, s.maxJokersPerMeld)?.points ?? 0, need: s.openingPoints }));
     } else {
       const plan = findBestMelds(hand, s.maxJokersPerMeld);
+      const fit = hand.find((c) => fitIds.has(c.id));
       if (plan) setSelected(plan.melds[0]);
-      else toast('🤷');
+      // nothing new to lay down: point at a card that goes on the table
+      else if (fit) {
+        setSelected([fit.id]);
+        toast(t('tapMeld'));
+      } else toast(t('noHint'));
     }
   };
   const sortBy = (fn: typeof suitSort) => {
@@ -367,29 +434,56 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
 
   // ---- hand layout + drag to reorder ----
   const handRef = useRef<HTMLDivElement>(null);
+  const probeRef = useRef<HTMLDivElement>(null);
   const [handW, setHandW] = useState(360);
   const [cardW, setCardW] = useState(64);
+  const [tall, setTall] = useState(false);
   useLayoutEffect(() => {
     const el = handRef.current;
     if (!el) return;
     return observeSize(el, () => {
       setHandW(el.clientWidth);
-      const cw = parseFloat(getComputedStyle(el).getPropertyValue('--cw')) || 64;
-      setCardW(cw);
+      // --cw is a clamp(): read the resolved width from a probe sized with it
+      setCardW(probeRef.current?.offsetWidth || 64);
+      setTall(window.innerHeight > window.innerWidth * 1.55 && window.innerHeight >= 700);
     });
   }, []);
+  // A crowded hand on a tall phone goes on two overlapping rows: the back row shows its corner indexes
+  // above the front row, so every card stays readable at a bigger size.
   const groupGap = groups ? Math.min(14, cardW * 0.22) : 0;
-  const breaksBefore: number[] = [];
-  handCards.forEach((c, i) => {
-    const prev = breaksBefore[i - 1] ?? 0;
-    const isBreak = i > 0 && groups && groups.get(c.id) !== groups.get(handCards[i - 1].id);
-    breaksBefore.push(prev + (isBreak ? 1 : 0));
-  });
-  const totalBreaks = breaksBefore[breaksBefore.length - 1] ?? 0;
-  const step = handCards.length > 1 ? Math.min(cardW * 0.7, (handW - cardW - 8 - totalBreaks * groupGap) / (handCards.length - 1)) : 0;
-  const totalW = step * Math.max(0, handCards.length - 1) + cardW + totalBreaks * groupGap;
-  const offset = Math.max(0, (handW - totalW) / 2);
-  const basePos = (i: number) => offset + i * step + (breaksBefore[i] ?? 0) * groupGap;
+  const oneRowStep = handCards.length > 1 ? (handW - cardW - 8) / (handCards.length - 1) : cardW;
+  const rows = tall && handCards.length >= 9 && oneRowStep < cardW * 0.42 ? 2 : 1;
+  const rowLift = cardW * 1.42 * 0.5;
+  const isBreak = (ids: string[], i: number) => i > 0 && !!groups && groups.get(ids[i]) !== groups.get(ids[i - 1]);
+  /** Where each card goes for a given order: x, y (≤ 0, up from the bottom) and k, its place in its row (-1…1). */
+  const layoutHand = (ids: string[]) => {
+    const pos = new Map<string, { x: number; y: number; k: number }>();
+    let split = ids.length;
+    if (rows === 2) {
+      // split in the middle, or at a nearby group boundary so a combination stays on one row
+      const half = Math.ceil(ids.length / 2);
+      split = half;
+      for (let d = 0; d <= 2; d++) {
+        if (isBreak(ids, half - d)) { split = half - d; break; }
+        if (isBreak(ids, half + d)) { split = half + d; break; }
+      }
+    }
+    const lay = (row: string[], y: number) => {
+      const breaks: number[] = [];
+      row.forEach((_, i) => breaks.push((breaks[i - 1] ?? 0) + (isBreak(row, i) ? 1 : 0)));
+      const total = breaks[breaks.length - 1] ?? 0;
+      const step = row.length > 1 ? Math.min(cardW * 0.7, (handW - cardW - 8 - total * groupGap) / (row.length - 1)) : 0;
+      const width = step * Math.max(0, row.length - 1) + cardW + total * groupGap;
+      const offset = Math.max(0, (handW - width) / 2);
+      const mid = (row.length - 1) / 2;
+      row.forEach((id, i) => pos.set(id, { x: offset + i * step + breaks[i] * groupGap, y, k: mid > 0 ? (i - mid) / mid : 0 }));
+    };
+    lay(ids.slice(0, split), rows === 2 ? -rowLift : 0);
+    if (rows === 2) lay(ids.slice(split), 0);
+    return pos;
+  };
+  const handIds = handCards.map((c) => c.id);
+  const baseLayout = layoutHand(handIds);
 
   const myAreaRef = useRef<HTMLDivElement>(null);
   const [myH, setMyH] = useState(200);
@@ -407,38 +501,74 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
   const canPlay = myTurn && view.phase === 'play';
   const inside = (r: DOMRect | undefined, x: number, y: number, pad = 10) =>
     !!r && x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad;
+  // drop zones are measured once when a drag starts, not on every pointer move (each read forced a layout)
+  const zones = useRef<{ hand?: DOMRect; discard?: DOMRect; melds: [string, DOMRect][] } | null>(null);
+  const measureZones = () => {
+    zones.current = {
+      hand: handRef.current?.getBoundingClientRect(),
+      discard: discardRef.current?.getBoundingClientRect(),
+      melds: [...(meldsRef.current?.querySelectorAll('[data-meld]') ?? [])].map((el) => [el.getAttribute('data-meld')!, el.getBoundingClientRect()]),
+    };
+    return zones.current;
+  };
   const dropTargetAt = (x: number, y: number): DropTarget => {
-    const hand = handRef.current?.getBoundingClientRect();
-    if (hand && y >= hand.top - cardW * 0.5) return 'hand';
+    const z = zones.current ?? measureZones();
+    if (z.hand && y >= z.hand.top - cardW * 0.5) return 'hand';
     if (!canPlay) return null;
-    if (inside(discardRef.current?.getBoundingClientRect(), x, y, 18)) return 'discard';
+    if (inside(z.discard, x, y, 18)) return 'discard';
     if (opened) {
-      for (const el of meldsRef.current?.querySelectorAll('[data-meld]') ?? []) {
-        if (inside(el.getBoundingClientRect(), x, y)) return `meld:${el.getAttribute('data-meld')}`;
-      }
+      for (const [id, r] of z.melds) if (inside(r, x, y)) return `meld:${id}`;
     }
     return null;
   };
-  const slotFor = (id: string, dx: number) => {
-    const ids = handCards.map((c) => c.id);
-    const from = ids.indexOf(id);
-    return { from, to: Math.max(0, Math.min(ids.length - 1, Math.round(from + dx / Math.max(step, 1)))) };
+  /** The slot nearest to where the dragged card is now (works across both rows). */
+  const slotFor = (id: string, dx: number, dy: number) => {
+    const from = handIds.indexOf(id);
+    const start = baseLayout.get(id)!;
+    const x = start.x + dx;
+    const y = start.y + Math.min(0, dy);
+    let to = from;
+    let best = Infinity;
+    handIds.forEach((other, i) => {
+      const p = baseLayout.get(other)!;
+      const dist = Math.abs(p.x - x) + Math.abs(p.y - y) * 1.5;
+      if (dist < best) { best = dist; to = i; }
+    });
+    return { from, to };
   };
-  const onCardDown = (id: string) => (e: RPointerEvent<HTMLDivElement>) => {
+  // one stable handler for every card (reads the id from the element) so unchanged cards skip re-rendering
+  const onCardDown = useCallback((e: RPointerEvent<HTMLDivElement>) => {
+    const id = e.currentTarget.getAttribute('data-card');
+    if (!id) return;
     drag.current = { id, startX: e.clientX, startY: e.clientY, moved: false };
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-  };
+    zones.current = null;
+    e.currentTarget.setPointerCapture(e.pointerId);
+  }, []);
+  // pointer moves come faster than the screen refreshes: re-render at most once per frame
+  const moveFrame = useRef(0);
+  const lastMove = useRef({ x: 0, y: 0 });
   const onHandMove = (e: RPointerEvent) => {
     const d = drag.current;
     if (!d) return;
-    const dx = e.clientX - d.startX;
-    const dy = e.clientY - d.startY;
-    if (!d.moved && Math.hypot(dx, dy) > 8) d.moved = true;
-    if (d.moved) setDragging({ id: d.id, dx, dy, target: dropTargetAt(e.clientX, e.clientY) });
+    lastMove.current = { x: e.clientX, y: e.clientY };
+    if (!d.moved && Math.hypot(e.clientX - d.startX, e.clientY - d.startY) > 8) {
+      d.moved = true;
+      measureZones();
+    }
+    if (!d.moved || moveFrame.current) return;
+    moveFrame.current = requestAnimationFrame(() => {
+      moveFrame.current = 0;
+      const cur = drag.current;
+      if (!cur) return;
+      const { x, y } = lastMove.current;
+      setDragging({ id: cur.id, dx: x - cur.startX, dy: y - cur.startY, target: dropTargetAt(x, y) });
+    });
   };
   const onHandUp = (e: RPointerEvent) => {
     const d = drag.current;
     drag.current = null;
+    cancelAnimationFrame(moveFrame.current);
+    moveFrame.current = 0;
     setDragging(null);
     if (!d) return;
     if (!d.moved) return toggle(d.id);
@@ -451,27 +581,18 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
       return;
     }
     if (target !== 'hand') return;
-    const { from, to } = slotFor(d.id, e.clientX - d.startX);
+    const { from, to } = slotFor(d.id, e.clientX - d.startX, e.clientY - d.startY);
     if (from === to) return;
-    const visible = handCards.map((c) => c.id);
-    visible.splice(from, 1);
-    visible.splice(to, 0, d.id);
-    setOrder([...visible, ...stagedIds]);
+    setOrder([...moveId(handIds, from, to), ...stagedIds]);
   };
 
-  // Layout of the hand while dragging: remove the dragged card and open a gap where it will land
-  const reorderPreview = dragging?.target === 'hand' ? slotFor(dragging.id, dragging.dx) : null;
-  const gap = Math.min(cardW * 0.45, Math.max(12, step * 0.8));
-  const handLeft = (id: string, i: number) => {
-    if (!dragging) return basePos(i);
-    if (id === dragging.id) return basePos(i) + dragging.dx;
-    const ids = handCards.map((c) => c.id).filter((x) => x !== dragging.id);
-    const j = ids.indexOf(id);
-    // card lifted out of the hand (towards the discard or a meld): close the hole
-    if (!reorderPreview) return offset + j * step + step / 2;
-    const slot = j >= reorderPreview.to ? j + 1 : j;
-    return offset + slot * step + (slot > reorderPreview.to ? gap / 2 : -gap / 2);
-  };
+  // While dragging, the other cards make room where the card would land (or close the hole when it's lifted out)
+  const reorderPreview = dragging?.target === 'hand' ? slotFor(dragging.id, dragging.dx, dragging.dy) : null;
+  const layout = !dragging ? baseLayout
+    : reorderPreview ? layoutHand(moveId(handIds, reorderPreview.from, reorderPreview.to))
+    : layoutHand(handIds.filter((x) => x !== dragging.id));
+  // a gentle fan: the ends of each row tilt out and dip a little, like cards held in the hand
+  const tilt = Math.min(4, (rows === 2 ? handCards.length / 2 : handCards.length) * 0.3);
 
   // ---- derived display ----
   const others = view.players
@@ -488,6 +609,22 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
     .map((p) => ({ p, melds: view.melds.filter((m) => m.owner === p.seat) }))
     .filter((g) => g.melds.length);
 
+  // Melds on the table get the biggest card size that still fits the free space (scrolling only as a last resort)
+  const meldShape = meldsByOwner.map((g) => g.melds.map((m) => m.cards.length).join('.')).join('|');
+  const [meldW, setMeldW] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const el = meldsRef.current;
+    if (!el) return;
+    const groups = meldShape ? meldShape.split('|').map((g) => g.split('.').map(Number)) : [];
+    const fit = () => {
+      setMeldW(fitMeldWidth(groups, el.clientWidth, el.clientHeight));
+      // still too many to show at once: fade the bottom edge so it's clear there's more to scroll to
+      requestAnimationFrame(() => el.classList.toggle('more', el.scrollHeight > el.clientHeight + 2));
+    };
+    fit();
+    return observeSize(el, fit);
+  }, [meldShape]);
+
   const status = roundOver
     ? t('roundOver')
     : myTurn
@@ -496,7 +633,9 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
 
   return (
     <div className={`table-page table-${theme.id}`} style={{ background: theme.rim, ['--accent' as string]: theme.accent, ['--trim' as string]: theme.trim, ['--print' as string]: theme.print }}>
-      <div className="felt" style={{ background: theme.felt, ['--my-h' as string]: `${myH}px` }}>
+      <div className="felt" style={{ ['--my-h' as string]: `${myH}px` }}>
+        {/* the cloth is painted once on its own layer, so animations above it never repaint it */}
+        <div className="felt-bg" style={{ background: theme.felt }} aria-hidden />
         {/* top bar */}
         <div className="topbar">
           <IconButton icon="menu" label={t('settingsTitle')} onClick={() => setPanel('menu')} />
@@ -555,10 +694,11 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
               {view.discardCount > 1 && <div className="card under u1" aria-hidden />}
               {view.discardCount > 2 && <div className="card under u2" aria-hidden />}
               {view.discardTop ? <Card key={view.discardTop.id} card={view.discardTop} prefs={prefs} /> : <div className="card slot"><Icon name="discard" size={22} /></div>}
+              {view.discardDeuxieme && <span className="deuxieme-badge">{t('deuxiemeBadge')}</span>}
             </div>
           </div>
 
-          <div className="melds" ref={meldsRef}>
+          <div className="melds" ref={meldsRef} style={meldW ? { ['--mw' as string]: meldW + 'px' } : undefined}>
             {meldsByOwner.map(({ p, melds }) => (
               <div key={p.seat} className={`meld-group ${s.teams ? `team-${p.team === 0 ? 'A' : 'B'}` : ''}`}>
                 <div className="meld-owner">{p.seat === me ? t('you') : p.name}</div>
@@ -628,12 +768,22 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
             {staged.length > 0 && (
               <div className="staging">
                 {staged.map((g, i) => (
-                  <Pressable key={i} className="meld staged" aria-label={t('clearStaging')} onClick={() => setStaged((st) => st.filter((_, j) => j !== i))}>
+                  <Pressable key={i} className="meld staged" aria-label={t('clearStaging')} onClick={() => setStaged((st) => st.filter((x) => x !== g))}>
                     {g.map((id) => byId.get(id) && <Card key={id} card={byId.get(id)!} prefs={prefs} className="mini" />)}
                     <span className="staged-pts">{stagedShapes[i]?.points}</span>
                   </Pressable>
                 ))}
-                <div className={`staging-total ${canOpen ? 'ok' : ''}`}>{t('needToOpen', { n: stagedPoints, need: s.openingPoints })}</div>
+                {/* the open button sits with the groups it lays down; until they reach the minimum it shows how far there is to go */}
+                {canPlay && !opened ? (
+                  <>
+                    <Button size="sm" variant="gold" icon="layDown" className="open-btn" disabled={busy || !canOpen} onClick={openNow}>
+                      {canOpen ? t('openNow', { n: stagedPoints }) : t('needToOpen', { n: stagedPoints, need: s.openingPoints })}
+                    </Button>
+                    <Chip icon="undo" iconSize={17} label={t('clearStaging')} onClick={() => setStaged([])} />
+                  </>
+                ) : (
+                  <div className={`staging-total ${canOpen ? 'ok' : ''}`}>{t('needToOpen', { n: stagedPoints, need: s.openingPoints })}</div>
+                )}
               </div>
             )}
 
@@ -655,8 +805,6 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
                     const why = explainInvalid(selCards, s);
                     return why ? <span className="chip bad why"><Icon name="close" size={14} /> {t(why.key, why.vars)}</span> : null;
                   })()}
-                  {!opened && staged.length > 0 && <Button size="sm" variant="gold" icon="layDown" disabled={busy || !canOpen} onClick={openNow}>{t('openNow', { n: stagedPoints })}</Button>}
-                  {!opened && staged.length > 0 && <Chip icon="undo" onClick={() => setStaged([])}>{t('clearStaging')}</Chip>}
                   {selected.length === 1 && <Button size="sm" variant="danger" icon="discard" disabled={busy} onClick={() => discard()}>{t('discard')}</Button>}
                   {view.took && view.hand.some((c) => c.id === view.took) && (
                     <Chip icon="undo" onClick={() => send({ type: 'returnDiscard' })}>{t('returnCard')}</Chip>
@@ -667,25 +815,30 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
               {fitIds.size > 0 && selected.length === 0 && <span className="hint-text">{t('fitsHint')}</span>}
             </div>
 
-            <div className="hand" ref={handRef} onPointerMove={onHandMove} onPointerUp={onHandUp} onPointerCancel={onHandUp}>
-              {reorderPreview && (
-                <div className="drop-slot" style={{ left: offset + reorderPreview.to * step, zIndex: reorderPreview.to }} />
-              )}
+            <div className={`hand ${rows === 2 ? 'two-rows' : ''}`} ref={handRef} onPointerMove={onHandMove} onPointerUp={onHandUp} onPointerCancel={onHandUp}>
+              <div className="cw-probe" ref={probeRef} aria-hidden />
+              {reorderPreview && dragging && (() => {
+                const p = layout.get(dragging.id)!;
+                return <div className="drop-slot" style={{ transform: `translate3d(${p.x}px, ${p.y}px, 0)`, zIndex: reorderPreview.to }} />;
+              })()}
               {handCards.map((c, i) => {
                 const isDragged = dragging?.id === c.id;
+                const sel = selected.includes(c.id);
+                const p = isDragged ? baseLayout.get(c.id)! : layout.get(c.id) ?? baseLayout.get(c.id)!;
+                const y = p.y + p.k * p.k * cardW * 0.08 - (sel ? cardW * 0.26 : 0);
+                const transform = isDragged
+                  ? `translate3d(${p.x + dragging!.dx}px, ${p.y + Math.min(0, dragging!.dy) - 14}px, 0) rotate(${Math.max(-8, Math.min(8, dragging!.dx / 30))}deg) scale(1.08)`
+                  : `translate3d(${p.x.toFixed(1)}px, calc(${y.toFixed(1)}px + var(--hov, 0px)), 0) rotate(${(p.k * tilt).toFixed(2)}deg)`;
                 return (
-                  <Card
+                  <HandCard
                     key={c.id}
                     card={c}
                     prefs={prefs}
-                    selected={selected.includes(c.id)}
-                    className={`in-hand ${fresh === c.id ? 'fresh' : ''} ${view.took === c.id ? 'took' : ''} ${fitIds.has(c.id) ? 'fits' : ''} ${shake && selected.includes(c.id) && Date.now() - shake < 600 ? 'shake' : ''} ${isDragged ? `dragging ${dragging!.target && dragging!.target !== 'hand' ? 'over-target' : ''}` : ''}`}
-                    style={{
-                      left: handLeft(c.id, i),
-                      zIndex: isDragged ? 100 : i,
-                      ...(isDragged ? { transform: `translateY(${Math.min(0, dragging!.dy) - 14}px) rotate(${Math.max(-8, Math.min(8, dragging!.dx / 30))}deg) scale(1.08)` } : {}),
-                    }}
-                    onPointerDown={onCardDown(c.id)}
+                    selected={sel}
+                    className={`in-hand ${fresh === c.id ? 'fresh' : ''} ${view.took === c.id ? 'took' : ''} ${fitIds.has(c.id) ? 'fits' : ''} ${shake && sel && Date.now() - shake < 600 ? 'shake' : ''} ${isDragged ? `dragging ${dragging!.target && dragging!.target !== 'hand' ? 'over-target' : ''}` : ''}`}
+                    transform={transform}
+                    z={isDragged ? 100 : i}
+                    onPointerDown={onCardDown}
                   />
                 );
               })}

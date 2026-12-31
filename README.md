@@ -5,7 +5,7 @@ Tunisian Rami online with your friends. It's an installable PWA (Android and iPh
 - **apps/web**: React + Vite PWA, deployed on **Vercel**
 - **apps/server**: Node + Express + Socket.IO, deployed on **Render** (free tier)
 - **packages/engine**: all the rules in pure TypeScript (shared by the server, the bots and the app's hints), with tests
-- **Database**: **Neon** Postgres (users, sessions, profile pictures, rooms, game history). Tables are created automatically on startup.
+- **Database**: **Neon** Postgres (users, sessions, profile pictures, rooms, game history). Tables are created automatically on startup, in their own `ramy` schema (not `public`); a database that still has them in `public` is moved over on the first start, data included.
 
 Everything runs on free plans. No credit card needed.
 

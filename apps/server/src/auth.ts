@@ -48,8 +48,8 @@ export function limited(key: string, limit: number, windowMs: number): boolean {
 export async function userFromToken(db: Db, token: string | undefined): Promise<User | null> {
   if (!token) return null;
   const rows = await db.query<User>(
-    `update sessions set last_seen = now() where token_hash = $1
-     returning (select row_to_json(u) from users u where u.id = sessions.user_id) as u`,
+    `update ramy.sessions set last_seen = now() where token_hash = $1
+     returning (select row_to_json(u) from ramy.users u where u.id = sessions.user_id) as u`,
     [sha(token)],
   );
   return (rows[0] as any)?.u ?? null;
@@ -57,7 +57,7 @@ export async function userFromToken(db: Db, token: string | undefined): Promise<
 
 async function createSession(db: Db, userId: string, device: string | undefined) {
   const token = randomBytes(32).toString('base64url');
-  await db.query('insert into sessions (token_hash, user_id, device) values ($1, $2, $3)', [sha(token), userId, (device ?? '').slice(0, 120)]);
+  await db.query('insert into ramy.sessions (token_hash, user_id, device) values ($1, $2, $3)', [sha(token), userId, (device ?? '').slice(0, 120)]);
   return token;
 }
 
@@ -90,7 +90,7 @@ export function authRoutes(db: Db): Router {
     }
     const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
     await db.query(
-      `insert into login_codes (email, code_hash, expires_at, attempts) values ($1, $2, now() + interval '${CODE_TTL_MIN} minutes', 0)
+      `insert into ramy.login_codes (email, code_hash, expires_at, attempts) values ($1, $2, now() + interval '${CODE_TTL_MIN} minutes', 0)
        on conflict (email) do update set code_hash = excluded.code_hash, expires_at = excluded.expires_at, attempts = 0`,
       [email, hashCode(email, code)],
     );
@@ -109,22 +109,22 @@ export function authRoutes(db: Db): Router {
     const email = normEmail(req.body?.email);
     const code = String(req.body?.code ?? '').replace(/\D/g, '');
     const [row] = await db.query<{ code_hash: string; expires_at: string; attempts: number }>(
-      'select code_hash, expires_at, attempts from login_codes where email = $1',
+      'select code_hash, expires_at, attempts from ramy.login_codes where email = $1',
       [email],
     );
     if (!row || new Date(row.expires_at).getTime() < Date.now() || row.attempts >= 5) {
       return res.status(400).json({ error: 'CODE_EXPIRED' });
     }
     if (row.code_hash !== hashCode(email, code)) {
-      await db.query('update login_codes set attempts = attempts + 1 where email = $1', [email]);
+      await db.query('update ramy.login_codes set attempts = attempts + 1 where email = $1', [email]);
       return res.status(400).json({ error: 'BAD_CODE' });
     }
-    await db.query('delete from login_codes where email = $1', [email]);
-    let [user] = await db.query<User>('select * from users where email = $1', [email]);
+    await db.query('delete from ramy.login_codes where email = $1', [email]);
+    let [user] = await db.query<User>('select * from ramy.users where email = $1', [email]);
     const isNew = !user;
     if (!user) {
       const name = email.split('@')[0].replace(/[^\p{L}\p{N}_ .-]/gu, '').slice(0, 16) || 'Joueur';
-      [user] = await db.query<User>('insert into users (id, email, name) values ($1, $2, $3) returning *', [newId(), email, name]);
+      [user] = await db.query<User>('insert into ramy.users (id, email, name) values ($1, $2, $3) returning *', [newId(), email, name]);
     }
     const token = await createSession(db, user.id, req.headers['user-agent']);
     res.json({ token, user: publicUser(user), isNew });
@@ -135,23 +135,23 @@ export function authRoutes(db: Db): Router {
     const user = (req as AuthedRequest).user;
     const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     const code = Array.from({ length: 6 }, () => alphabet[randomInt(alphabet.length)]).join('');
-    await db.query('delete from link_codes where user_id = $1 or expires_at < now()', [user.id]);
-    await db.query(`insert into link_codes (code, user_id, expires_at) values ($1, $2, now() + interval '${LINK_TTL_MIN} minutes')`, [code, user.id]);
+    await db.query('delete from ramy.link_codes where user_id = $1 or expires_at < now()', [user.id]);
+    await db.query(`insert into ramy.link_codes (code, user_id, expires_at) values ($1, $2, now() + interval '${LINK_TTL_MIN} minutes')`, [code, user.id]);
     res.json({ code, expiresInSec: LINK_TTL_MIN * 60 });
   });
 
   r.post('/link', async (req, res) => {
     if (limited(`link:${req.ip}`, 10, 10 * 60_000)) return res.status(429).json({ error: 'TOO_MANY' });
     const code = String(req.body?.code ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-    const [row] = await db.query<{ user_id: string }>('delete from link_codes where code = $1 and expires_at > now() returning user_id', [code]);
+    const [row] = await db.query<{ user_id: string }>('delete from ramy.link_codes where code = $1 and expires_at > now() returning user_id', [code]);
     if (!row) return res.status(400).json({ error: 'BAD_CODE' });
-    const [user] = await db.query<User>('select * from users where id = $1', [row.user_id]);
+    const [user] = await db.query<User>('select * from ramy.users where id = $1', [row.user_id]);
     const token = await createSession(db, user.id, req.headers['user-agent']);
     res.json({ token, user: publicUser(user), isNew: false });
   });
 
   r.post('/logout', auth, async (req, res) => {
-    await db.query('delete from sessions where token_hash = $1', [sha((req as AuthedRequest).token)]);
+    await db.query('delete from ramy.sessions where token_hash = $1', [sha((req as AuthedRequest).token)]);
     res.json({ ok: true });
   });
 

@@ -183,6 +183,44 @@ describe('playable card cannot be thrown', () => {
   });
 });
 
+describe('deuxième', () => {
+  const hand = () => [c('7H'), c('7H', 1), c('2S'), c('KD'), c('9C')];
+  const throwTwin = (settings: object) => {
+    let g = rigged(hand(), settings);
+    g = applyAction(g, 0, { type: 'draw', from: 'stock' }, seeded(5));
+    return applyAction(g, 0, { type: 'discard', cardId: '0H7' }, seeded(5));
+  };
+
+  it('stops the next player taking a card thrown while its twin is still in hand', () => {
+    const g = throwTwin({ noDeuxieme: true, noPlayableDiscard: false });
+    expect(g.turn).toBe(1);
+    expect(viewFor(g, 1).discardDeuxieme).toBe(true);
+    expect(viewFor(g, 1).canTakeDiscard).toBe(false);
+    expect(() => applyAction(g, 1, { type: 'draw', from: 'discard' }, seeded(5))).toThrow('DEUXIEME');
+    // the stock is still fine, and the next card thrown is takeable again
+    let next = applyAction(g, 1, { type: 'draw', from: 'stock' }, seeded(5));
+    const throwAway = next.hands[1].find((x) => !next.hands[1].some((y) => y.id !== x.id && y.rank === x.rank && y.suit === x.suit))!;
+    next = applyAction(next, 1, { type: 'discard', cardId: throwAway.id }, seeded(5));
+    expect(viewFor(next, 0).discardDeuxieme).toBe(false);
+    expect(viewFor(next, 0).canTakeDiscard).toBe(true);
+  });
+
+  it('allows the card when the rule is off or the thrower had only one copy', () => {
+    const off = throwTwin({ noDeuxieme: false, noPlayableDiscard: false });
+    expect(viewFor(off, 1).canTakeDiscard).toBe(true);
+    let g = rigged(hand(), { noDeuxieme: true, noPlayableDiscard: false });
+    g = applyAction(g, 0, { type: 'draw', from: 'stock' }, seeded(5));
+    g = applyAction(g, 0, { type: 'discard', cardId: '0S2' }, seeded(5));
+    expect(viewFor(g, 1).canTakeDiscard).toBe(true);
+    expect(applyAction(g, 1, { type: 'draw', from: 'discard' }, seeded(5)).hands[1].some((x) => x.id === '0S2')).toBe(true);
+  });
+
+  it('is off by default', () => {
+    expect(sanitizeSettings({}).noDeuxieme).toBe(false);
+    expect(sanitizeSettings({ noDeuxieme: true }).noDeuxieme).toBe(true);
+  });
+});
+
 describe('going out without the opening minimum', () => {
   it('lets a player who never opened finish when every card fits', () => {
     let g = rigged([c('8H'), c('9H'), c('2S'), c('2D'), c('2C'), c('KD')]);

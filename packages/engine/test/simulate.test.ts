@@ -18,6 +18,7 @@ function configs(count: number) {
       discardRule: pick(['free', 'opened_only', 'must_use'] as const, i, 11),
       maxJokersPerMeld: pick([1, 2] as const, i, 13),
       noPlayableDiscard: pick([true, false], i, 17),
+      noDeuxieme: pick([true, false], i, 23),
       doubleOnRami: pick([true, false], i, 19),
       endMode,
       targetPoints: 201,
@@ -52,6 +53,7 @@ describe('bot vs bot simulation', () => {
     expect(seen('maxJokersPerMeld').size).toBe(2);
     expect(seen('openingPoints').size).toBe(2);
     expect(seen('noPlayableDiscard').size).toBe(2);
+    expect(seen('noDeuxieme').size).toBe(2);
     expect(seen('doubleOnRami').size).toBe(2);
     expect(seen('endMode').size).toBe(2);
     expect(seen('teams').size).toBe(2);

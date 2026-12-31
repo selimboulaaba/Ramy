@@ -1,24 +1,52 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#1467b3"/>
-      <stop offset="1" stop-color="#0b3f73"/>
+    <radialGradient id="bg" cx="50%" cy="28%" r="80%">
+      <stop offset="0" stop-color="#2a86d6"/>
+      <stop offset="0.55" stop-color="#0d5596"/>
+      <stop offset="1" stop-color="#06284b"/>
+    </radialGradient>
+    <linearGradient id="red" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#cf3428"/>
+      <stop offset="1" stop-color="#9a1c14"/>
+    </linearGradient>
+    <linearGradient id="paper" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fffdf6"/>
+      <stop offset="1" stop-color="#f1e6cf"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#f8d77a"/>
+      <stop offset="1" stop-color="#d39a32"/>
     </linearGradient>
     <pattern id="z" width="64" height="64" patternUnits="userSpaceOnUse">
-      <path d="M32 6 L39 25 L58 32 L39 39 L32 58 L25 39 L6 32 L25 25 Z" fill="none" stroke="#ffffff" stroke-opacity=".12" stroke-width="3"/>
+      <polygon points="32.0,6.0 36.2,21.8 50.4,13.6 42.2,27.8 58.0,32.0 42.2,36.2 50.4,50.4 36.2,42.2 32.0,58.0 27.8,42.2 13.6,50.4 21.8,36.2 6.0,32.0 21.8,27.8 13.6,13.6 27.8,21.8" fill="none" stroke="#ffffff" stroke-opacity=".07" stroke-width="2"/>
     </pattern>
+    <filter id="sh" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#021428" flood-opacity=".55"/>
+    </filter>
+    <clipPath id="round"><rect width="512" height="512" rx="112"/></clipPath>
   </defs>
-  <rect width="512" height="512" fill="url(#bg)"/>
-  <rect width="512" height="512" fill="url(#z)"/>
-  <g transform="translate(256 286)">
-    <g transform="rotate(-14) translate(-150 -170)">
-      <rect width="190" height="270" rx="22" fill="#b3261e" stroke="#fff" stroke-width="10"/>
-      <path d="M95 75 L112 118 L155 135 L112 152 L95 195 L78 152 L35 135 L78 118 Z" fill="#f2c14e"/>
+  <g clip-path="url(#round)">
+    <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+    <rect width="512" height="512" fill="url(#z)"/>
+    <circle cx="256" cy="262" r="196" fill="none" stroke="#f2c14e" stroke-opacity=".28" stroke-width="3" stroke-dasharray="2 10" stroke-linecap="round"/>
+  </g>
+  <g transform="translate(256 268) scale(1)">
+    <!-- back card: red, cream frame, gold khatem star -->
+    <g transform="rotate(-17) translate(-178 -146)" filter="url(#sh)">
+      <rect width="196" height="276" rx="22" fill="#fbf6ea"/>
+      <rect x="11" y="11" width="174" height="254" rx="14" fill="url(#red)"/>
+      <rect x="21" y="21" width="154" height="234" rx="9" fill="none" stroke="#f2c14e" stroke-opacity=".7" stroke-width="2.5"/>
+      <polygon points="80.0,88.0 90.7,112.1 115.4,102.6 105.9,127.3 130.0,138.0 105.9,148.7 115.4,173.4 90.7,163.9 80.0,188.0 69.3,163.9 44.6,173.4 54.1,148.7 30.0,138.0 54.1,127.3 44.6,102.6 69.3,112.1" fill="url(#gold)"/>
+      <circle cx="80" cy="138" r="16" fill="#9a1c14"/>
+      <polygon points="80.0,127.0 81.9,133.4 87.8,130.2 84.6,136.1 91.0,138.0 84.6,139.9 87.8,145.8 81.9,142.6 80.0,149.0 78.1,142.6 72.2,145.8 75.4,139.9 69.0,138.0 75.4,136.1 72.2,130.2 78.1,133.4" fill="#f8d77a"/>
     </g>
-    <g transform="rotate(10) translate(-40 -175)">
-      <rect width="190" height="270" rx="22" fill="#fffaf0" stroke="#e8dcc4" stroke-width="6"/>
-      <text x="22" y="70" font-family="Georgia, serif" font-size="64" font-weight="900" fill="#b3261e">A</text>
-      <path d="M95 115 C70 85 35 105 50 140 C60 165 95 185 95 205 C95 185 130 165 140 140 C155 105 120 85 95 115 Z" fill="#b3261e"/>
+    <!-- front card: ace of hearts -->
+    <g transform="rotate(10) translate(-24 -160)" filter="url(#sh)">
+      <rect width="196" height="276" rx="22" fill="url(#paper)"/>
+      <rect x="7" y="7" width="182" height="262" rx="16" fill="none" stroke="#b9a27a" stroke-opacity=".35" stroke-width="2"/>
+      <path d="M0 64 L22 0 H34 L56 64 H43 L38 49 H18 L13 64 Z M21 39 H35 L28 17 Z" transform="translate(20 22) scale(0.82)" fill="#c0261d"/>
+      <path d="M50 90C22 68 5 52 5 32 5 17 17 6 31 6c9 0 15 5 19 12 4-7 10-12 19-12 14 0 26 11 26 26 0 20-17 36-45 58z" transform="translate(23 82) scale(0.4)" fill="#c0261d"/>
+      <path d="M50 90C22 68 5 52 5 32 5 17 17 6 31 6c9 0 15 5 19 12 4-7 10-12 19-12 14 0 26 11 26 26 0 20-17 36-45 58z" transform="translate(48 96) scale(1.0)" fill="#c0261d"/>
     </g>
   </g>
 </svg>

@@ -11,11 +11,11 @@ import { voiceRoutes } from './voice.js';
 
 const PORT = Number(process.env.PORT ?? 3001);
 const origins = (process.env.CLIENT_ORIGIN ?? 'http://localhost:5173').split(',').map((s) => s.trim().replace(/\/+$/, '')).filter(Boolean);
-// Vercel also serves each deployment at its own URL (<project>-<hash>-<team>.vercel.app, <project>-git-<branch>-…):
-// accept those for every configured *.vercel.app origin, so opening the app from the Vercel dashboard works too
-const vercelProjects = origins.map((o) => o.match(/^https:\/\/([a-z0-9-]+)\.vercel\.app$/)?.[1]).filter(Boolean) as string[];
-const isVercelDeployment = (origin: string) =>
-  vercelProjects.some((p) => origin.startsWith(`https://${p}-`) && /^https:\/\/[a-z0-9-]+\.vercel\.app$/.test(origin));
+// Vercel also serves the app at per-deployment URLs (<project>-<hash>-<team>.vercel.app, <project>-git-<branch>-…), and the
+// project name often differs from the production subdomain (project "ramy" served as ramy-nine.vercel.app). A browser
+// opened on one of those used to hang on "waking the server" because CORS blocked it. Accounts use a bearer token
+// kept in each site's own storage (no cookies), so CORS protects nothing here: accept any https *.vercel.app page.
+const isVercelDeployment = (origin: string) => /^https:\/\/[a-z0-9-]+\.vercel\.app$/.test(origin);
 const corsOrigin = (origin: string | undefined, cb: (err: Error | null, ok?: boolean) => void) =>
   cb(null, !origin || origins.includes('*') || origins.includes(origin) || isVercelDeployment(origin) || /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d+\.\d+)(:\d+)?$/.test(origin));
 
@@ -54,10 +54,10 @@ app.get('/api/daily', auth, async (req, res) => {
   const day = dailyDay();
   const ranked = `select d.user_id, d.penalty, d.turns, d.won, d.rami, u.name, u.avatar_ver,
       rank() over (order by d.penalty, d.turns)::int as rank
-    from daily_results d join users u on u.id = d.user_id where d.day = $1`;
+    from ramy.daily_results d join ramy.users u on u.id = d.user_id where d.day = $1`;
   const top = await db.query(`${ranked} order by rank limit 20`, [day]);
   const [mine] = await db.query(`select * from (${ranked}) r where r.user_id = $2`, [day, user.id]);
-  const [{ count }] = await db.query<{ count: number }>('select count(*)::int as count from daily_results where day = $1', [day]);
+  const [{ count }] = await db.query<{ count: number }>('select count(*)::int as count from ramy.daily_results where day = $1', [day]);
   const playing = [...rooms.rooms.values()].find((r) => r.kind === 'daily' && r.day === day && r.status === 'playing' && r.seats[0]?.userId === user.id);
   const row = (r: any) => ({ id: r.user_id, name: r.name, avatarVer: r.avatar_ver, penalty: r.penalty, turns: r.turns, won: r.won, rami: r.rami, rank: r.rank });
   res.json({ day, settings: DAILY_SETTINGS, players: count, top: top.map(row), mine: mine ? row(mine) : null, playing: playing?.code ?? null });
@@ -68,7 +68,7 @@ app.patch('/api/me', auth, async (req, res) => {
   const name = typeof req.body?.name === 'string' ? req.body.name.trim().replace(/\s+/g, ' ').slice(0, 16) : user.name;
   const prefs = req.body?.prefs && typeof req.body.prefs === 'object' ? { ...user.prefs, ...req.body.prefs } : user.prefs;
   if (JSON.stringify(prefs).length > 4000) return res.status(400).json({ error: 'TOO_BIG' });
-  const [u] = await db.query<User>('update users set name = $2, prefs = $3 where id = $1 returning *', [user.id, name || user.name, JSON.stringify(prefs)]);
+  const [u] = await db.query<User>('update ramy.users set name = $2, prefs = $3 where id = $1 returning *', [user.id, name || user.name, JSON.stringify(prefs)]);
   res.json({ user: publicUser(u) });
 });
 
@@ -80,23 +80,23 @@ app.put('/api/me/avatar', auth, async (req, res) => {
   const buf = Buffer.from(m[2], 'base64');
   if (buf.length > 300_000) return res.status(400).json({ error: 'TOO_BIG' });
   await db.query(
-    `insert into avatars (user_id, mime, data, updated_at) values ($1, $2, $3, now())
+    `insert into ramy.avatars (user_id, mime, data, updated_at) values ($1, $2, $3, now())
      on conflict (user_id) do update set mime = excluded.mime, data = excluded.data, updated_at = now()`,
     [user.id, m[1], buf],
   );
-  const [u] = await db.query<User>('update users set avatar_ver = avatar_ver + 1 where id = $1 returning *', [user.id]);
+  const [u] = await db.query<User>('update ramy.users set avatar_ver = avatar_ver + 1 where id = $1 returning *', [user.id]);
   res.json({ user: publicUser(u) });
 });
 
 app.delete('/api/me/avatar', auth, async (req, res) => {
   const user = (req as AuthedRequest).user;
-  await db.query('delete from avatars where user_id = $1', [user.id]);
-  const [u] = await db.query<User>('update users set avatar_ver = 0 where id = $1 returning *', [user.id]);
+  await db.query('delete from ramy.avatars where user_id = $1', [user.id]);
+  const [u] = await db.query<User>('update ramy.users set avatar_ver = 0 where id = $1 returning *', [user.id]);
   res.json({ user: publicUser(u) });
 });
 
 app.get('/api/avatar/:id', async (req, res) => {
-  const [row] = await db.query<{ mime: string; data: Buffer | Uint8Array }>('select mime, data from avatars where user_id = $1', [req.params.id]);
+  const [row] = await db.query<{ mime: string; data: Buffer | Uint8Array }>('select mime, data from ramy.avatars where user_id = $1', [req.params.id]);
   if (!row) return res.status(404).end();
   res.setHeader('content-type', row.mime);
   res.setHeader('cache-control', 'public, max-age=31536000, immutable');
@@ -107,7 +107,7 @@ app.get('/api/leaderboard', auth, async (req, res) => {
   if (req.query.period === 'rating') {
     const rows = await db.query(
       `select id, name, avatar_ver as "avatarVer", games_played as played, games_won as won, ramis, rating, rated_games as "ratedGames"
-       from users where rated_games > 0 order by rating desc, rated_games desc limit 50`,
+       from ramy.users where rated_games > 0 order by rating desc, rated_games desc limit 50`,
     );
     return res.json({ players: rows });
   }
@@ -117,7 +117,7 @@ app.get('/api/leaderboard', auth, async (req, res) => {
       `select u.id, u.name, u.avatar_ver as "avatarVer", count(*)::int as played,
               sum(case when gp.won then 1 else 0 end)::int as won, 0 as "roundsWon", u.ramis,
               (sum(case when gp.won then 3 else 0 end) + count(*))::int as points
-       from game_players gp join games g on g.id = gp.game_id join users u on u.id = gp.user_id
+       from ramy.game_players gp join ramy.games g on g.id = gp.game_id join ramy.users u on u.id = gp.user_id
        where g.finished_at >= date_trunc('week', now())
        group by u.id order by points desc, won desc limit 50`,
     );
@@ -125,13 +125,13 @@ app.get('/api/leaderboard', auth, async (req, res) => {
   }
   const rows = await db.query(
     `select id, name, avatar_ver as "avatarVer", games_played as played, games_won as won, rounds_won as "roundsWon", ramis
-     from users where games_played > 0 order by games_won desc, ramis desc, games_played asc limit 50`,
+     from ramy.users where games_played > 0 order by games_won desc, ramis desc, games_played asc limit 50`,
   );
   res.json({ players: rows });
 });
 
 app.get('/api/me/achievements', auth, async (req, res) => {
-  const rows = await db.query('select code, unlocked_at as "at" from achievements where user_id = $1', [(req as AuthedRequest).user.id]);
+  const rows = await db.query('select code, unlocked_at as "at" from ramy.achievements where user_id = $1', [(req as AuthedRequest).user.id]);
   res.json({ achievements: rows });
 });
 
@@ -153,7 +153,7 @@ app.get('/api/me/games', auth, async (req, res) => {
   const user = (req as AuthedRequest).user;
   const rows = await db.query(
     `select g.id, g.finished_at as "finishedAt", g.players, g.settings, g.rounds, gp.won, gp.total, gp.seat
-     from game_players gp join games g on g.id = gp.game_id where gp.user_id = $1 order by g.finished_at desc limit 20`,
+     from ramy.game_players gp join ramy.games g on g.id = gp.game_id where gp.user_id = $1 order by g.finished_at desc limit 20`,
     [user.id],
   );
   res.json({ games: rows });
@@ -205,7 +205,7 @@ io.on('connection', (socket) => {
   socket.on('daily:start', (cb) => {
     (async () => {
       const day = dailyDay();
-      const [done] = await db.query('select 1 from daily_results where day = $1 and user_id = $2', [day, user.id]);
+      const [done] = await db.query('select 1 from ramy.daily_results where day = $1 and user_id = $2', [day, user.id]);
       if (done) return ack(cb, { error: 'DAILY_DONE' });
       const r = rooms.createDaily(user, day);
       enter(r.code);

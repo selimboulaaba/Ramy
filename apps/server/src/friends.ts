@@ -24,13 +24,13 @@ export class Friends {
   constructor(private db: Db, private io: Server, private push: Push, private rooms: RoomManager) {}
 
   async codeOf(userId: string): Promise<string> {
-    const [row] = await this.db.query<{ friend_code: string | null }>('select friend_code from users where id = $1', [userId]);
+    const [row] = await this.db.query<{ friend_code: string | null }>('select friend_code from ramy.users where id = $1', [userId]);
     if (row?.friend_code) return row.friend_code;
     for (;;) {
       const code = Array.from({ length: 6 }, () => ALPHABET[randomInt(ALPHABET.length)]).join('');
       try {
         const [u] = await this.db.query<{ friend_code: string }>(
-          'update users set friend_code = $2 where id = $1 and friend_code is null returning friend_code',
+          'update ramy.users set friend_code = $2 where id = $1 and friend_code is null returning friend_code',
           [userId, code],
         );
         if (u) return u.friend_code;
@@ -44,7 +44,7 @@ export class Friends {
   /** Accepted friendship in either direction. */
   async areFriends(a: string, b: string) {
     const rows = await this.db.query(
-      `select 1 from friends where status = 'accepted' and ((user_id = $1 and friend_id = $2) or (user_id = $2 and friend_id = $1))`,
+      `select 1 from ramy.friends where status = 'accepted' and ((user_id = $1 and friend_id = $2) or (user_id = $2 and friend_id = $1))`,
       [a, b],
     );
     return rows.length > 0;
@@ -67,7 +67,7 @@ export class Friends {
   async list(userId: string) {
     const rows = await this.db.query<Person & { status: string; outgoing: boolean }>(
       `select u.id, u.name, u.avatar_ver as "avatarVer", f.status, (f.user_id = $1) as outgoing
-       from friends f join users u on u.id = case when f.user_id = $1 then f.friend_id else f.user_id end
+       from ramy.friends f join ramy.users u on u.id = case when f.user_id = $1 then f.friend_id else f.user_id end
        where f.user_id = $1 or f.friend_id = $1
        order by lower(u.name)`,
       [userId],
@@ -75,8 +75,8 @@ export class Friends {
     const known = new Set(rows.map((r) => r.id));
     const recent = await this.db.query<Person>(
       `select u.id, u.name, u.avatar_ver as "avatarVer", max(g.finished_at) as last
-       from game_players me join game_players other on other.game_id = me.game_id and other.user_id <> me.user_id
-       join games g on g.id = me.game_id join users u on u.id = other.user_id
+       from ramy.game_players me join ramy.game_players other on other.game_id = me.game_id and other.user_id <> me.user_id
+       join ramy.games g on g.id = me.game_id join ramy.users u on u.id = other.user_id
        where me.user_id = $1 group by u.id order by last desc limit 12`,
       [userId],
     );
@@ -96,7 +96,7 @@ export class Friends {
 
   private async count(userId: string) {
     const [r] = await this.db.query<{ n: number }>(
-      `select count(*)::int as n from friends where status = 'accepted' and (user_id = $1 or friend_id = $1)`,
+      `select count(*)::int as n from ramy.friends where status = 'accepted' and (user_id = $1 or friend_id = $1)`,
       [userId],
     );
     return r?.n ?? 0;
@@ -105,22 +105,22 @@ export class Friends {
   /** Become friends with `other`, or send them a request. Returns an error code or null. */
   async connect(me: User, otherId: string, instant: boolean): Promise<string | null> {
     if (otherId === me.id) return 'FRIEND_SELF';
-    const [other] = await this.db.query<{ id: string }>('select id from users where id = $1', [otherId]);
+    const [other] = await this.db.query<{ id: string }>('select id from ramy.users where id = $1', [otherId]);
     if (!other) return 'FRIEND_NOT_FOUND';
     if (await this.areFriends(me.id, otherId)) return 'FRIEND_ALREADY';
     if ((await this.count(me.id)) >= MAX_FRIENDS) return 'TOO_MANY';
-    const [reverse] = await this.db.query('select 1 from friends where user_id = $1 and friend_id = $2', [otherId, me.id]);
+    const [reverse] = await this.db.query('select 1 from ramy.friends where user_id = $1 and friend_id = $2', [otherId, me.id]);
     if (reverse || instant) {
       // they already asked me, or I have their code: friends on both sides
-      await this.db.query('delete from friends where user_id = $1 and friend_id = $2', [otherId, me.id]);
+      await this.db.query('delete from ramy.friends where user_id = $1 and friend_id = $2', [otherId, me.id]);
       await this.db.query(
-        `insert into friends (user_id, friend_id, status) values ($1, $2, 'accepted')
+        `insert into ramy.friends (user_id, friend_id, status) values ($1, $2, 'accepted')
          on conflict (user_id, friend_id) do update set status = 'accepted'`,
         [me.id, otherId],
       );
       this.emitTo(otherId, 'friend:new', { name: me.name });
     } else {
-      await this.db.query(`insert into friends (user_id, friend_id) values ($1, $2) on conflict do nothing`, [me.id, otherId]);
+      await this.db.query(`insert into ramy.friends (user_id, friend_id) values ($1, $2) on conflict do nothing`, [me.id, otherId]);
       this.emitTo(otherId, 'friend:request', { name: me.name });
       if (!this.rooms.isVisible(otherId)) {
         this.push.send(otherId, { title: 'Ramy Tounsi', body: `${me.name} — demande d’ami / friend request`, url: '/friends', tag: `friend-${me.id}` }).catch(() => {});
@@ -131,7 +131,7 @@ export class Friends {
   }
 
   async remove(me: string, otherId: string) {
-    await this.db.query('delete from friends where (user_id = $1 and friend_id = $2) or (user_id = $2 and friend_id = $1)', [me, otherId]);
+    await this.db.query('delete from ramy.friends where (user_id = $1 and friend_id = $2) or (user_id = $2 and friend_id = $1)', [me, otherId]);
     this.ping(me, otherId);
   }
 
@@ -160,7 +160,7 @@ export class Friends {
     r.post('/add', auth, async (req, res) => {
       const code = String(req.body?.code ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
       if (code.length !== 6 || limited(`addfriend:${me(req).id}`, 10, 60_000)) return res.status(400).json({ error: code.length !== 6 ? 'FRIEND_NOT_FOUND' : 'TOO_MANY' });
-      const [u] = await this.db.query<Person>('select id, name, avatar_ver as "avatarVer" from users where friend_code = $1', [code]);
+      const [u] = await this.db.query<Person>('select id, name, avatar_ver as "avatarVer" from ramy.users where friend_code = $1', [code]);
       if (!u) return res.status(404).json({ error: 'FRIEND_NOT_FOUND' });
       const error = await this.connect(me(req), u.id, true);
       if (error && error !== 'FRIEND_ALREADY') return res.status(400).json({ error });
@@ -176,7 +176,7 @@ export class Friends {
     });
 
     r.post('/:id/accept', auth, async (req, res) => {
-      const [pending] = await this.db.query(`select 1 from friends where user_id = $1 and friend_id = $2 and status = 'pending'`, [req.params.id, me(req).id]);
+      const [pending] = await this.db.query(`select 1 from ramy.friends where user_id = $1 and friend_id = $2 and status = 'pending'`, [req.params.id, me(req).id]);
       if (!pending) return res.status(404).json({ error: 'FRIEND_NOT_FOUND' });
       const error = await this.connect(me(req), req.params.id, true);
       if (error) return res.status(400).json({ error });

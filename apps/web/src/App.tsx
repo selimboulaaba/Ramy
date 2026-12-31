@@ -9,6 +9,7 @@ import { AchievementToaster } from './components/Achievements';
 import { WakingTips } from './components/WakingTips';
 import { InviteBanner } from './components/Invites';
 import { Solo } from './pages/Solo';
+import { hardReload } from './lib/appUpdate';
 
 // secondary pages load on demand so cheap phones get to the home screen faster (the PWA still precaches them)
 const Profile = lazy(() => import('./pages/Profile').then((m) => ({ default: m.Profile })));
@@ -29,7 +30,7 @@ function Splash({ text, onSolo }: { text?: string; onSolo?: () => void }) {
       {text && <WakingTips />}
       <Spinner />
       {/* the free server can take a minute to wake up (or there's no network): play on the phone meanwhile */}
-      {unreachable && <Button variant="gold" icon="refresh" className="splash-solo" onClick={() => location.reload()}>{t('retry')}</Button>}
+      {unreachable && <Button variant="gold" icon="refresh" className="splash-solo" onClick={() => void hardReload()}>{t('retry')}</Button>}
       {text && onSolo && <Button variant="secondary" icon="robot" className="splash-solo" onClick={onSolo}>{t('playSoloWait')}</Button>}
     </div>
   );

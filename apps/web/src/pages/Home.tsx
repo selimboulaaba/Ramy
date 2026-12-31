@@ -23,6 +23,9 @@ window.addEventListener('beforeinstallprompt', (e) => {
   e.preventDefault();
   deferredInstall = e as InstallEvent;
 });
+window.addEventListener('appinstalled', () => {
+  deferredInstall = null;
+});
 
 const isStandalone = () => matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone === true;
 const isIos = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
@@ -45,7 +48,11 @@ export function Home() {
     refresh().catch(() => {});
     const h = () => force((x) => x + 1);
     window.addEventListener('beforeinstallprompt', h);
-    return () => window.removeEventListener('beforeinstallprompt', h);
+    window.addEventListener('appinstalled', h);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', h);
+      window.removeEventListener('appinstalled', h);
+    };
   }, [refresh]);
 
   const create = async (isPublic: boolean) => {
@@ -72,7 +79,6 @@ export function Home() {
     { icon: 'trophy', label: t('leaderboard'), to: '/leaderboard' },
     { icon: 'palette', label: t('profile'), to: '/profile' },
     { icon: 'book', label: t('howToPlay'), onClick: () => setRules(true) },
-    ...(showInstall ? [{ icon: 'download' as const, label: t('install'), onClick: install }] : []),
   ];
 
   return (
@@ -158,6 +164,17 @@ export function Home() {
           {daily?.mine && <span className="daily-next muted small">{t('dailyNext', { time: untilNextDeal() })}</span>}
         </div>
       </div>
+
+      {showInstall && (
+        <Pressable className="install-card" onClick={install}>
+          <img src="/pwa-192x192.png" alt="" className="install-icon" />
+          <span className="grow">
+            <b>{t('install')}</b>
+            <span>{t('installSub')}</span>
+          </span>
+          <span className="install-go"><Icon name="download" size={20} strokeWidth={2.3} /></span>
+        </Pressable>
+      )}
 
       <MenuList items={menu} label="menu" />
 

@@ -32,6 +32,9 @@ export function seededRng(seed: string): Rng {
 
 export const isJoker = (c: Card) => c.rank === 0;
 
+/** The other copy of the same card (same rank and suit; any two jokers count as the same card). */
+export const isTwin = (a: Card, b: Card) => a.id !== b.id && a.rank === b.rank && a.suit === b.suit;
+
 /** Two 54-card decks (52 + 2 jokers each), 108 cards, 4 jokers. Each deck has its own back colour. */
 export function createDecks(): Card[] {
   const cards: Card[] = [];

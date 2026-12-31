@@ -5,6 +5,7 @@ import { DEFAULT_PREFS } from './themes';
 import { type T, translator } from './i18n';
 import { setSoundEnabled, setVolume } from './sound';
 import { onMediaChange } from './compat';
+import { healIfStale } from './appUpdate';
 
 interface Session {
   user: Me | null;
@@ -115,17 +116,27 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
     const started = Date.now();
     const slow = setTimeout(() => setWaking(true), 1500);
+    let tries = 0;
+    let allFast = true;
     const ping = async (): Promise<void> => {
       // a request can hang while the server boots: give each try 10 s, then ask again
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 10_000);
+      const sent = Date.now();
       try {
         const r = await fetch(`${SERVER_URL}/health`, { cache: 'no-store', signal: ctrl.signal });
         if (!r.ok) throw new Error();
       } catch {
         if (cancelled) return;
-        // a cold start takes up to a minute; past that, say so instead of "waking up" forever
-        if (Date.now() - started > 75_000) setUnreachable(true);
+        tries++;
+        // a sleeping server keeps the request waiting; an instant refusal means something else blocks it
+        if (Date.now() - sent > 3000) allFast = false;
+        // an old cached build of the app (e.g. one that pointed somewhere else) never gets an answer: swap it for the live one
+        if (tries === 2 && (await healIfStale())) return;
+        // a cold start takes up to a minute; past that (or sooner when every try is refused at once) say so instead of
+        // "waking up" forever
+        const waited = Date.now() - started;
+        if (waited > 75_000 || (allFast && tries >= 6 && waited > 20_000)) setUnreachable(true);
         await new Promise((res) => setTimeout(res, 2500));
         if (!cancelled) return ping();
       } finally {

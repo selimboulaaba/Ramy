@@ -4,6 +4,9 @@ import { BrowserRouter } from 'react-router-dom';
 import { SessionProvider } from './lib/session';
 import { App } from './App';
 import './styles.css';
+import { startAppUpdates } from './lib/appUpdate';
+
+startAppUpdates();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
