@@ -23,7 +23,7 @@ Everything runs on free plans. No credit card needed.
 - Turn timer with auto-play, rejoin after a disconnect, and games survive a server restart.
 
 ## New in this version
-- **Rules**: a card that fits on a meld already on the table can't be thrown (room setting, on by default). A player who never opened can still **finish without 71 points** if every card goes down at once, into new melds or onto the table's melds (counts as a rami).
+- **Rules**: a card that fits on a meld already on the table can't be thrown (room setting, on by default). A player who never opened can still **finish without 71 points** if every card goes down at once, into new melds or onto the table's melds (counts as a rami). There is no shortcut for it: the player puts their groups aside, and the open button unlocks when the rest fits.
 - **"Your turn" notifications** (Web Push, free) and a **Nudge** button. On iPhone, notifications need the app added to the home screen (iOS 16.4+).
 - **Smart hand**: one-tap grouping of your combinations, glowing cards that fit on the table, and a plain-words reason when a selection isn't valid.
 - **Weekly league** (3 pts per win + 1 per game, resets Monday, #1 is the *Bey du Ramy*) and **10 achievements**.

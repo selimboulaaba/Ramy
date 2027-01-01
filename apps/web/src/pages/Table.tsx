@@ -198,7 +198,10 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
       return kept.length ? [...kept, ...added] : [...view.hand].sort(suitSort).map((c) => c.id);
     });
     setSelected((sel) => sel.filter((id) => ids.includes(id)));
-    setStaged((st) => st.filter((g) => g.every((id) => ids.includes(id))));
+    // a card that left my hand leaves its group too; the group stays if it still holds together
+    setStaged((st) => st
+      .map((g) => (g.every((id) => ids.includes(id)) ? g : g.filter((id) => ids.includes(id))))
+      .filter((g) => analyzeMeld(view.hand.filter((c) => g.includes(c.id)), s.maxJokersPerMeld)));
   }, [view.hand]);
 
   useEffect(() => {
@@ -391,8 +394,17 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
   };
   const stage = () => {
     if (!selShape) return;
-    setStaged((st) => [...st, selected]);
+    setStaged((st) => [...st, selShape.cards.map((m) => m.card.id)]);
     setSelected([]);
+  };
+  /** A group put aside with more cards in it, or null if they have no place there. */
+  const grown = (group: string[], ids: string[]) =>
+    analyzeMeld([...group, ...ids].map((id) => byId.get(id)!).filter(Boolean), s.maxJokersPerMeld)?.cards.map((m) => m.card.id) ?? null;
+  const addToStaged = (group: string[], ids: string[]) => {
+    const next = grown(group, ids);
+    if (!next) return toast(t('INVALID_MELD'));
+    setStaged((st) => st.map((g) => (g === group ? next : g)));
+    setSelected((sel) => sel.filter((id) => !ids.includes(id)));
   };
   const openNow = async () => {
     if (await send({ type: 'meld', melds: staged })) setStaged([]);
@@ -438,9 +450,10 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
     setOrder(r.order);
     setGroups(r.groups);
   };
-  // a player who hasn't opened may still finish if every card fits (new melds + cards added to the table)
+  // a player who hasn't opened may still finish below the minimum, with the groups they put aside themselves:
+  // every other card must go on the table's melds, except one to throw
   const goOut = useMemo(() => {
-    if (!myTurn || view.phase !== 'play' || opened) return null;
+    if (!myTurn || view.phase !== 'play' || opened || !staged.length || stagedShapes.some((m) => !m)) return null;
     const pseudo = {
       settings: s,
       phase: view.phase,
@@ -449,8 +462,8 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
       melds: view.melds,
       took: view.took,
     } as unknown as GameState;
-    return findGoOut(pseudo, me);
-  }, [myTurn, view, opened, me, s]);
+    return findGoOut(pseudo, me, staged);
+  }, [myTurn, view, opened, me, s, stagedRaw]);
   const nudge = () =>
     socket?.emit('nudge', (r: { error?: string | null }) => {
       if (r?.error) toast(t(r.error));
@@ -536,7 +549,7 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
 
   // Drag a card: sideways to reorder (the other cards slide apart to show the slot),
   // or up onto the discard pile / a meld to play it.
-  type DropTarget = 'hand' | 'discard' | `meld:${string}` | null;
+  type DropTarget = 'hand' | 'discard' | `meld:${string}` | `staged:${number}` | null;
   const drag = useRef<{ id: string; startX: number; startY: number; moved: boolean } | null>(null);
   const [dragState, setDragging] = useState<{ id: string; dx: number; dy: number; target: DropTarget } | null>(null);
   // the turn timer can play the very card I'm holding: drop the drag with it
@@ -544,17 +557,23 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
   const inside = (r: DOMRect | undefined, x: number, y: number, pad = 10) =>
     !!r && x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad;
   // drop zones are measured once when a drag starts, not on every pointer move (each read forced a layout)
-  const zones = useRef<{ hand?: DOMRect; discard?: DOMRect; melds: [string, DOMRect][] } | null>(null);
+  const zones = useRef<{ hand?: DOMRect; discard?: DOMRect; melds: [string, DOMRect][]; staged: DOMRect[] } | null>(null);
   const measureZones = () => {
     zones.current = {
       hand: handRef.current?.getBoundingClientRect(),
       discard: discardRef.current?.getBoundingClientRect(),
       melds: [...(meldsRef.current?.querySelectorAll('[data-meld]') ?? [])].map((el) => [el.getAttribute('data-meld')!, el.getBoundingClientRect()]),
+      staged: [...(myAreaRef.current?.querySelectorAll('.meld.staged') ?? [])].map((el) => el.getBoundingClientRect()),
     };
     return zones.current;
   };
   const dropTargetAt = (x: number, y: number): DropTarget => {
     const z = zones.current ?? measureZones();
+    // groups put aside sit just above the hand and take cards at any time, even when it's not my turn
+    if (!z.hand || y < z.hand.top) {
+      const i = z.staged.findIndex((r) => inside(r, x, y, 5));
+      if (i >= 0) return `staged:${i}`;
+    }
     if (z.hand && y >= z.hand.top - cardW * 0.5) return 'hand';
     if (!canPlay) return null;
     if (inside(z.discard, x, y, 18)) return 'discard';
@@ -608,6 +627,8 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
       setDragging({ id: cur.id, dx: x - cur.startX, dy: y - cur.startY, target: dropTargetAt(x, y) });
     });
   };
+  /** Dragging one of several selected cards moves them all. */
+  const dragIds = (id: string) => (selected.includes(id) && selected.length > 1 ? selected : [id]);
   const onHandUp = (e: RPointerEvent) => {
     const d = drag.current;
     drag.current = null;
@@ -619,9 +640,14 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
     if (!d.moved) return toggle(d.id);
     const target = dropTargetAt(e.clientX, e.clientY);
     if (target === 'discard') return void discard(d.id);
+    const ids = dragIds(d.id);
+    if (target?.startsWith('staged:')) {
+      const group = staged[Number(target.slice(7))];
+      if (group) addToStaged(group, ids);
+      return;
+    }
     if (target?.startsWith('meld:')) {
       const meld = view.melds.find((m) => m.id === target.slice(5));
-      const ids = selected.includes(d.id) && selected.length > 1 ? selected : [d.id];
       if (meld) void tapMeld(meld, ids);
       return;
     }
@@ -830,7 +856,7 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
             {staged.length > 0 && (
               <div className="staging">
                 {staged.map((g, i) => (
-                  <Pressable key={i} className="meld staged" aria-label={t('clearStaging')} onClick={() => setStaged((st) => st.filter((x) => x !== g))}>
+                  <Pressable key={i} className={`meld staged ${dragging && grown(g, dragIds(dragging.id)) ? 'droppable' : ''} ${dragging?.target === `staged:${i}` && grown(g, dragIds(dragging.id)) ? 'drop-hover' : ''}`} aria-label={t('clearStaging')} onClick={() => setStaged((st) => st.filter((x) => x !== g))}>
                     {g.map((id) => byId.get(id) && <Card key={id} card={byId.get(id)!} prefs={prefs} className="mini" />)}
                     <span className="staged-pts">{stagedShapes[i]?.points}</span>
                   </Pressable>
@@ -838,9 +864,16 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
                 {/* the open button sits with the groups it lays down; until they reach the minimum it shows how far there is to go */}
                 {canPlay && !opened ? (
                   <>
-                    <Button size="sm" variant="gold" icon="layDown" className="open-btn" disabled={busy || !canOpen} onClick={openNow}>
-                      {canOpen ? t('openNow', { n: stagedPoints }) : t('needToOpen', { n: stagedPoints, need })}
+                    <Button size="sm" variant="gold" icon="layDown" className="open-btn" disabled={busy || !(canOpen || goOut)} onClick={() => void (canOpen ? openNow() : goOut && finish(goOut))}>
+                      {canOpen || goOut ? t('openNow', { n: stagedPoints }) : t('needToOpen', { n: stagedPoints, need })}
                     </Button>
+                    <Chip icon="undo" iconSize={17} label={t('clearStaging')} onClick={() => setStaged([])} />
+                  </>
+                ) : opened ? (
+                  <>
+                    {canPlay && (
+                      <Button size="sm" icon="layDown" disabled={busy || handCards.length < 1} onClick={openNow}>{t('meld')} <span className="num">{stagedPoints}</span></Button>
+                    )}
                     <Chip icon="undo" iconSize={17} label={t('clearStaging')} onClick={() => setStaged([])} />
                   </>
                 ) : (
@@ -853,16 +886,12 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
               <Chip icon="sortSuit" iconSize={17} label={t('sortSuit')} onClick={() => sortBy(suitSort)} />
               <Chip icon="sortRank" iconSize={17} label={t('sortRank')} onClick={() => sortBy(rankSort)} />
               <Chip icon="group" iconSize={17} label={t('smartSort')} active={!!groups} onClick={smartSort} />
+              {/* groups can be prepared at any time; once opened, on my turn they go straight to the table instead */}
+              {selShape && !roundOver && !(opened && canPlay) && <Button size="sm" variant="secondary" icon="plus" onClick={stage}>{t('addGroup')} <span className="num">{selShape.points}</span></Button>}
               {myTurn && view.phase === 'play' && (
                 <>
                   <Chip icon="bulb" iconSize={17} label={t('hint')} onClick={hint} />
                   {selShape && opened && <Button size="sm" icon="layDown" disabled={busy} onClick={layDown}>{t('meld')} <span className="num">{selShape.points}</span></Button>}
-                  {selShape && !opened && <Button size="sm" variant="secondary" icon="plus" onClick={stage}>{t('addGroup')} <span className="num">{selShape.points}</span></Button>}
-                  {goOut && (
-                    <Button size="sm" variant="gold" icon="flag" className="go-out" disabled={busy} onClick={() => void finish(goOut)}>
-                      {t('goOut')}
-                    </Button>
-                  )}
                   {selCards.length >= 3 && !selShape && (() => {
                     const why = explainInvalid(selCards, s);
                     return why ? <span className="chip bad why"><Icon name="close" size={14} /> {t(why.key, why.vars)}</span> : null;

@@ -443,8 +443,9 @@ export function applyAction(prev: GameState, seat: number, action: Action, rng: 
 /**
  * For a player who has not opened: a way to put every card down this turn (new melds + cards added to the
  * table's melds), leaving at most one card to throw. Returns the goOut action, or null.
+ * With `melds`, only those new melds are considered (the ones the player built).
  */
-export function findGoOut(state: GameState, seat: number): Extract<Action, { type: 'goOut' }> | null {
+export function findGoOut(state: GameState, seat: number, melds?: string[][]): Extract<Action, { type: 'goOut' }> | null {
   if (state.opened[seat] || state.phase !== 'play') return null;
   const s = state.settings;
   const hand = state.hands[seat];
@@ -480,6 +481,7 @@ export function findGoOut(state: GameState, seat: number): Extract<Action, { typ
     };
   };
 
+  if (melds) return tryWith(melds);
   const direct = tryWith([]);
   if (direct) return direct;
   let found: Extract<Action, { type: 'goOut' }> | null = null;

@@ -328,6 +328,8 @@ describe('going out without the opening minimum', () => {
     const plan = findGoOut(g, 0)!;
     expect(plan).not.toBeNull();
     expect(plan.discardId).toBe('0D13');
+    expect(findGoOut(g, 0, [['0S2', '0D2', '0C2']])).toEqual(plan);
+    expect(findGoOut(g, 0, [])).toBeNull();
     const end = applyAction(g, 0, plan, seeded(6));
     expect(end.history[0]).toMatchObject({ winner: 0, rami: true });
     expect(end.melds.find((m) => m.id === 'm1')!.cards).toHaveLength(5);
