@@ -577,6 +577,16 @@ h1, h2, h3, h4 { margin: 0; text-wrap: balance; }
 .drop-slot { position: absolute; left: 0; bottom: 6px; width: var(--cw); height: calc(var(--cw) * 1.42); border-radius: calc(var(--cw) * 0.1); border: 2.5px dashed var(--brass-hi); background: rgba(242, 193, 78, 0.18); transition: transform 0.18s var(--ease-out); animation: slotPulse 1s ease-in-out infinite; pointer-events: none; }
 @keyframes slotPulse { 50% { background: rgba(242, 193, 78, 0.34); } }
 
+/* the final table, before the results cover it */
+.round-reveal { flex: 0 0 auto; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px 12px; padding: 8px 12px; border-radius: 14px; background: rgba(6, 12, 24, 0.72); color: #fff; font-weight: 800; animation: fade 0.3s; }
+.round-reveal .rami-badge { margin-left: 8px; }
+
+/* going out with a joker: who gets it */
+.joker-targets { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.joker-target { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 14px; border-radius: 14px; background: var(--surface-2); color: var(--text); border: 1.5px solid var(--line); font-weight: 900; text-align: left; }
+.joker-target:active { border-color: var(--brass); }
+.joker-target-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 /* round end */
 .round-end { max-width: 560px; }
 .round-title { font-family: var(--font-brand); color: var(--primary-hi); text-align: center; font-size: 26px; padding-top: 14px; }

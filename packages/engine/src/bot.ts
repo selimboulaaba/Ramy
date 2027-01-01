@@ -1,6 +1,6 @@
 import { type Card, type Suit, SUITS, handValue, isJoker, meldValue } from './cards';
 import { analyzeMeld } from './melds';
-import { type Action, type GameState, canTakeDiscard, discardableCards, findGoOut, seenOf } from './game';
+import { type Action, type GameState, canTakeDiscard, discardableCards, findGoOut, jokerTargets, seatTotals, seenOf } from './game';
 import type { BotLevel, GameSettings } from './settings';
 import type { Rng } from './cards';
 
@@ -281,6 +281,17 @@ const LEVELS: Record<BotLevel, { takeDiscard: number; open: number; openMargin: 
 
 /** Next move for a bot. Call repeatedly until the turn passes. */
 export function botStep(state: GameState, seat: number, rng: Rng = Math.random): Action {
+  const action = nextMove(state, seat, rng);
+  // going out with a joker: hand it to the opponent with the best score
+  const lastId = action.type === 'goOut' ? action.discardId : action.type === 'discard' && state.hands[seat].length === 1 ? action.cardId : undefined;
+  const last = lastId && state.hands[seat].find((c) => c.id === lastId);
+  if (!last || !isJoker(last) || (action.type !== 'goOut' && action.type !== 'discard')) return action;
+  const totals = seatTotals(state);
+  const to = jokerTargets(state.settings, seat, state.players.length).reduce((a, b) => (totals[b] < totals[a] ? b : a));
+  return { ...action, to };
+}
+
+function nextMove(state: GameState, seat: number, rng: Rng): Action {
   const s = state.settings;
   const level = s.botLevel ?? 'medium';
   const L = LEVELS[level];

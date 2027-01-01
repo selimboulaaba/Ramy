@@ -12,7 +12,8 @@ import { eloDeltas } from './rating.js';
 
 const rng = () => randomInt(0, 2 ** 32) / 2 ** 32;
 const BOT_NAMES = ['Am Salah', 'Khalti Fatma', 'Si Lamine', 'Hajja Zohra', 'Bou Saïd', 'Lella Mannoubia'];
-const NEXT_ROUND_MS = 20_000;
+// includes the few seconds the app keeps the final table on screen before the results
+const NEXT_ROUND_MS = 24_000;
 const ROOM_TTL_MS = 24 * 3600_000;
 /** A disconnected player gets this long before a bot plays their turns for them. */
 const TAKEOVER_MS = 25_000;

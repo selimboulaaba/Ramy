@@ -20,6 +20,7 @@ function useReason() {
   const { t } = useSession();
   return (r: RoundResult | undefined, seat: number): string => {
     if (!r) return '';
+    const gift = r.joker?.to === seat ? ` · ★ +${r.joker.points}` : '';
     const b: ScoreReason | undefined = r.breakdown?.[seat];
     if (!b) return r.winner === seat ? t('reasonWon') : '';
     const x2 = r.mult > 1 && 'base' in b ? ` · ${t('ramiX2')}` : '';
@@ -31,9 +32,9 @@ function useReason() {
       case 'blocked':
         return t('reasonBlocked');
       case 'never':
-        return t('reasonNever') + x2;
+        return t('reasonNever') + x2 + gift;
       case 'hand':
-        return t('reasonHand', { n: b.cards }) + x2;
+        return t('reasonHand', { n: b.cards }) + x2 + gift;
     }
   };
 }

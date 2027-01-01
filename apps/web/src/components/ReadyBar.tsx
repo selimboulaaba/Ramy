@@ -6,7 +6,7 @@ import { Avatar, Button, LinkButton } from './ui';
 import { Icon } from './Icon';
 
 /** Same as the server's NEXT_ROUND_MS: how long the round results stay up before the next deal. */
-const ROUND_BREAK_MS = 20_000;
+const ROUND_BREAK_MS = 24_000;
 
 /**
  * Pinned to the bottom of the round results: who is ready, how long until the next deal,

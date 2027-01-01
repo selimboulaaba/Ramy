@@ -183,6 +183,87 @@ describe('playable card cannot be thrown', () => {
   });
 });
 
+describe('tfadhel: going out with a joker', () => {
+  const names = ['a', 'b', 'c', 'd'].map((id) => ({ id, name: id }));
+  const ready = (settings = {}) => {
+    const g = createGame({ maxPlayers: 4, ...settings }, names, seeded(1));
+    g.phase = 'play';
+    g.opened = [true, true, false, true];
+    g.hands = [[c('*')], [c('2S')], [c('3S')], [c('4S')]];
+    return g;
+  };
+  const give = (g: GameState, to?: number) => applyAction(g, 0, { type: 'discard', cardId: g.hands[0][0].id, to }, seeded(1));
+
+  it('adds 50 to the chosen opponent only', () => {
+    const r = give(ready(), 1).history[0];
+    expect(r.scores).toEqual([0, 52, 100, 4]);
+    expect(r.joker).toEqual({ to: 1, points: 50 });
+  });
+  it('is not doubled by a rami', () => {
+    const g = ready();
+    g.openedThisTurn = true;
+    expect(give(g, 2).history[0].scores).toEqual([0, 4, 250, 8]);
+  });
+  it('works without a target', () => expect(give(ready()).history[0].scores).toEqual([0, 2, 100, 4]));
+  it('refuses yourself, a partner, unknown seats, other cards and a joker that is not the last card', () => {
+    expect(() => give(ready(), 0)).toThrow('BAD_ACTION');
+    expect(() => give(ready(), 7)).toThrow('BAD_ACTION');
+    expect(() => give(ready({ teams: true }), 2)).toThrow('BAD_ACTION');
+    const plain = ready();
+    plain.hands[0] = [c('9S')];
+    expect(() => give(plain, 1)).toThrow('BAD_ACTION');
+    const two = ready();
+    two.hands[0].push(c('9S'));
+    expect(() => give(two, 1)).toThrow('BAD_ACTION');
+  });
+  it('also works when finishing in one move without having opened', () => {
+    const g = ready();
+    g.opened[0] = false;
+    g.hands[0] = [c('5H'), c('6H'), c('7H'), c('*')];
+    const [a, b, d, j] = g.hands[0].map((x) => x.id);
+    const end = applyAction(g, 0, { type: 'goOut', melds: [[a, b, d]], layoffs: [], discardId: j, to: 3 }, seeded(1));
+    expect(end.history[0].scores).toEqual([0, 4, 200, 58]);
+  });
+  it('bots hand it to the opponent with the lowest total', () => {
+    const g = ready();
+    g.history = [{ round: 1, winner: 2, rami: false, scores: [0, 30, 20, 40], hands: [], opened: [], breakdown: [], mult: 1 }];
+    expect(botStep(g, 0, seeded(1))).toMatchObject({ type: 'discard', to: 2 });
+  });
+});
+
+describe('taking a joker out of a set', () => {
+  const table = (settings: object, real: string[], jokers: number, hand: Card[]) => {
+    const g = rigged(hand, settings);
+    g.phase = 'play';
+    g.opened[0] = true;
+    const cards = [...real.map((x) => c(x)), ...[0, 1].slice(0, jokers).map((d) => c('*', d as 0 | 1))];
+    g.melds = [{ id: 'm1', owner: 1, type: 'set', cards: analyzeMeld(cards, 2, 'set')!.cards }];
+    return g;
+  };
+  const jokersIn = (cards: Card[]) => cards.filter((x) => x.rank === 0).length;
+
+  it('leaves the joker when the third real card is added, frees it with the fourth', () => {
+    let g = table({}, ['7S', '7H'], 1, [c('7D'), c('7C'), c('2S')]);
+    expect(() => applyAction(g, 0, { type: 'swap', meldId: 'm1', cardId: '0D7' }, seeded(1))).toThrow('NO_SWAP');
+    g = applyAction(g, 0, { type: 'layoff', meldId: 'm1', cardIds: ['0D7'] }, seeded(1));
+    expect(g.melds[0].cards).toHaveLength(4);
+    expect(jokersIn(g.hands[0])).toBe(0);
+    g = applyAction(g, 0, { type: 'swap', meldId: 'm1', cardId: '0C7' }, seeded(1));
+    expect(jokersIn(g.melds[0].cards.map((m) => m.card))).toBe(0);
+    expect(g.melds[0].cards).toHaveLength(4);
+    expect(jokersIn(g.hands[0])).toBe(1);
+  });
+  it('refuses a suit the set already has', () => {
+    const g = table({}, ['7S', '7H', '7D'], 1, [c('7S', 1), c('2S')]);
+    expect(() => applyAction(g, 0, { type: 'swap', meldId: 'm1', cardId: '1S7' }, seeded(1))).toThrow('NO_SWAP');
+  });
+  it('still swaps straight away in a run', () => {
+    const g = table({}, ['7S', '7H'], 1, [c('6H'), c('2S')]);
+    g.melds = [{ id: 'm1', owner: 1, type: 'run', cards: analyzeMeld([c('5H'), c('*'), c('7H')], 1, 'run')!.cards }];
+    expect(jokersIn(applyAction(g, 0, { type: 'swap', meldId: 'm1', cardId: '0H6' }, seeded(1)).hands[0])).toBe(1);
+  });
+});
+
 describe('deuxième', () => {
   const hand = () => [c('7H'), c('7H', 1), c('2S'), c('KD'), c('9C')];
   const throwTwin = (settings: object) => {

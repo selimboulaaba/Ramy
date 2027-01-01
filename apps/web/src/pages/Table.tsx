@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
 import {
   type Action, type Card as CardT, type GameView, type Meld, type PlayerView,
-  analyzeMeld, findBestMelds, findGoOut, findOpening, fitsOnTable, handTotal, isJoker, rankLabel,
+  analyzeMeld, findBestMelds, findGoOut, findOpening, fitsOnTable, handTotal, isJoker, jokerTargets, rankLabel, swapSlot, JOKER_GIFT_PENALTY,
   type GameState,
 } from '@ramy/engine';
 import { useSession } from '../lib/session';
@@ -15,7 +15,7 @@ import { explainInvalid, smartOrder } from '../lib/hand';
 import { VoiceControls } from '../components/VoiceControls';
 import { NotifBanner } from '../components/NotifSetting';
 import { Card, CardBack } from '../components/Card';
-import { Avatar, Button, Chip, IconButton, Pressable, Segmented, Sheet, toast } from '../components/ui';
+import { Avatar, Button, Chip, IconButton, Modal, Pressable, Segmented, Sheet, toast } from '../components/ui';
 import { Icon } from '../components/Icon';
 import { Appearance } from '../components/Appearance';
 import { SettingsForm } from '../components/SettingsForm';
@@ -38,6 +38,9 @@ const moveId = (ids: string[], from: number, to: number) => {
   out.splice(to, 0, out.splice(from, 1)[0]);
   return out;
 };
+
+/** How long the final table stays visible before the results cover it. */
+const REVEAL_MS = 4000;
 
 /** How much of each card shows inside a meld on the table (must match `.melds .card.mini` in the stylesheet). */
 const MELD_VISIBLE = 0.5;
@@ -122,6 +125,7 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
   const myTurn = me >= 0 && view.turn === me && (view.phase === 'draw' || view.phase === 'play');
   const opened = me >= 0 && view.players[me].opened;
   const s = view.settings;
+  const roundOver = view.phase === 'roundEnd' || view.phase === 'gameEnd';
 
   const [order, setOrder] = useState<string[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
@@ -129,6 +133,7 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
   const [fresh, setFresh] = useState<string | null>(null);
   const [panel, setPanel] = useState<null | 'scores' | 'chat' | 'menu'>(null);
   const closePanel = useCallback(() => setPanel(null), []);
+  const closeGift = useCallback(() => setGift(null), []);
   const [menuTab, setMenuTab] = useState<'look' | 'rules'>('look');
   const [groups, setGroups] = useState<Map<string, number> | null>(null);
   const [shake, setShake] = useState(0);
@@ -209,9 +214,23 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
     drawSource.current = 'stock';
   }, [fresh]);
 
-  // Clear staging when it's no longer my turn
+  // Groups put aside stay there from one turn to the next; only the end of the round clears them
+  // (card ids come back in the next deal)
+  useEffect(() => setStaged([]), [view.round, roundOver]);
+
+  // When the round ends, leave the table visible for a moment before the results.
+  // Coming back to a round that is already over goes straight to them.
+  const [resultsShown, setResultsShown] = useState(roundOver);
   useEffect(() => {
-    if (!myTurn) setStaged([]);
+    if (!roundOver) return setResultsShown(false);
+    const id = setTimeout(() => setResultsShown(true), REVEAL_MS);
+    return () => clearTimeout(id);
+  }, [roundOver]);
+
+  // Going out with a joker: the move waits here until I pick who gets it
+  const [gift, setGift] = useState<Extract<Action, { type: 'discard' | 'goOut' }> | null>(null);
+  useEffect(() => {
+    if (!myTurn) setGift(null);
   }, [myTurn]);
 
   const byId = useMemo(() => new Map(view.hand.map((c) => [c.id, c])), [view.hand]);
@@ -263,7 +282,12 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
       }
       const who = e.seat === me ? t('you') : view.players[e.seat]?.name;
       let text = '';
-      if (e.kind === 'discard') { sfx.card(); text = `${who} ✋ ${e.cards?.map(cardText).join(' ')}`; }
+      if (e.kind === 'discard') {
+        sfx.card();
+        text = e.to != null
+          ? `${who} 🎁 ★ → ${e.to === me ? t('you') : view.players[e.to]?.name} +${JOKER_GIFT_PENALTY}`
+          : `${who} ✋ ${e.cards?.map(cardText).join(' ')}`;
+      }
       if (e.kind === 'draw_stock') sfx.draw();
       if (e.kind === 'draw_discard') { sfx.draw(); text = `${who} ⤴ ${e.cards?.map(cardText).join(' ')}`; }
       // going out without opening has no opening points: say so instead of "undefined pts"
@@ -336,6 +360,7 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
     [socket, t, s.openingPoints, s.maxJokersPerMeld, prefs.vibrate, view.hand, view.melds],
   );
 
+  const canPlay = myTurn && view.phase === 'play';
   const toggle = (id: string) => setSelected((sel) => (sel.includes(id) ? sel.filter((x) => x !== id) : [...sel, id]));
 
   const drawStock = () => myTurn && view.phase === 'draw' && send({ type: 'draw', from: 'stock' });
@@ -344,8 +369,18 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
     if (view.phase === 'draw') return view.canTakeDiscard ? send({ type: 'draw', from: 'discard' }) : toast(t(view.discardDeuxieme ? 'DEUXIEME' : 'CANNOT_TAKE_DISCARD'));
     if (selected.length === 1) return discard();
   };
+  const targets = me >= 0 ? jokerTargets(s, me, n) : [];
+  /** Plays a move that ends the round; if its last card is a joker, I first choose the opponent who gets it. */
+  const finish = (action: Extract<Action, { type: 'discard' | 'goOut' }>) => {
+    const lastId = action.type === 'goOut' ? action.discardId : action.cardId;
+    const last = lastId ? byId.get(lastId) : undefined;
+    if (!last || !isJoker(last)) return send(action);
+    if (targets.length === 1) return send({ ...action, to: targets[0] });
+    setGift(action);
+  };
   const discard = async (cardId = selected.length === 1 ? selected[0] : null) => {
     if (!cardId) return;
+    if (view.hand.length === 1 && canPlay) return void finish({ type: 'discard', cardId });
     if (await send({ type: 'discard', cardId })) setSelected((sel) => sel.filter((x) => x !== cardId));
   };
   const layDown = async () => {
@@ -365,14 +400,7 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
     if (!opened) return toast(t('NOT_OPENED'));
     if (ids.length === 1) {
       const c = byId.get(ids[0])!;
-      const naturalSuits = m.cards.filter((x) => !isJoker(x.card)).map((x) => x.card.suit);
-      const swappable = !isJoker(c) && m.cards.some((x) =>
-        isJoker(x.card) &&
-        (m.type === 'run'
-          ? x.suit === c.suit && (x.rank === c.rank || (x.rank === 14 && c.rank === 1))
-          : x.rank === c.rank && !naturalSuits.includes(c.suit)),
-      );
-      if (swappable) {
+      if (swapSlot(m, c)) {
         if (await send({ type: 'swap', meldId: m.id, cardId: c.id })) setSelected([]);
         return;
       }
@@ -382,11 +410,12 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
   const hint = () => {
     const hand = handCards;
     if (!opened) {
-      const plan = findOpening(hand, s);
+      // groups already put aside count too: look at the whole hand and lay the plan out afresh
+      const plan = findOpening(view.hand, s);
       if (plan) {
-        setStaged((st) => [...st, ...plan.melds]);
+        setStaged(plan.melds);
         setSelected([]);
-      } else toast(t('OPENING_TOO_LOW', { n: findBestMelds(hand, s.maxJokersPerMeld)?.points ?? 0, need: s.openingPoints }));
+      } else toast(t('OPENING_TOO_LOW', { n: findBestMelds(view.hand, s.maxJokersPerMeld)?.points ?? 0, need: s.openingPoints }));
     } else {
       const plan = findBestMelds(hand, s.maxJokersPerMeld);
       const fit = hand.find((c) => fitIds.has(c.id));
@@ -454,9 +483,19 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
   const oneRowStep = handCards.length > 1 ? (handW - cardW - 8) / (handCards.length - 1) : cardW;
   const rows = tall && handCards.length >= 9 && oneRowStep < cardW * 0.42 ? 2 : 1;
   const rowLift = cardW * 1.42 * 0.5;
-  const isBreak = (ids: string[], i: number) => i > 0 && !!groups && groups.get(ids[i]) !== groups.get(ids[i - 1]);
+  type Groups = typeof groups;
+  const isBreak = (ids: string[], i: number, g: Groups) => i > 0 && !!g && g.get(ids[i]) !== g.get(ids[i - 1]);
+  /** After a card moves to `at`, it joins the group it landed in (unless it still touches its own). */
+  const regroup = (ids: string[], at: number): Groups => {
+    if (!groups) return null;
+    const own = groups.get(ids[at]);
+    const near = [ids[at - 1], ids[at + 1]].filter(Boolean).map((id) => groups.get(id));
+    if (near.includes(own)) return groups;
+    const joined = near.find((g) => g !== undefined);
+    return joined === undefined ? groups : new Map(groups).set(ids[at], joined);
+  };
   /** Where each card goes for a given order: x, y (≤ 0, up from the bottom) and k, its place in its row (-1…1). */
-  const layoutHand = (ids: string[]) => {
+  const layoutHand = (ids: string[], g: Groups = groups) => {
     const pos = new Map<string, { x: number; y: number; k: number }>();
     let split = ids.length;
     if (rows === 2) {
@@ -464,13 +503,13 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
       const half = Math.ceil(ids.length / 2);
       split = half;
       for (let d = 0; d <= 2; d++) {
-        if (isBreak(ids, half - d)) { split = half - d; break; }
-        if (isBreak(ids, half + d)) { split = half + d; break; }
+        if (isBreak(ids, half - d, g)) { split = half - d; break; }
+        if (isBreak(ids, half + d, g)) { split = half + d; break; }
       }
     }
     const lay = (row: string[], y: number) => {
       const breaks: number[] = [];
-      row.forEach((_, i) => breaks.push((breaks[i - 1] ?? 0) + (isBreak(row, i) ? 1 : 0)));
+      row.forEach((_, i) => breaks.push((breaks[i - 1] ?? 0) + (isBreak(row, i, g) ? 1 : 0)));
       const total = breaks[breaks.length - 1] ?? 0;
       const step = row.length > 1 ? Math.min(cardW * 0.7, (handW - cardW - 8 - total * groupGap) / (row.length - 1)) : 0;
       const width = step * Math.max(0, row.length - 1) + cardW + total * groupGap;
@@ -497,8 +536,9 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
   // or up onto the discard pile / a meld to play it.
   type DropTarget = 'hand' | 'discard' | `meld:${string}` | null;
   const drag = useRef<{ id: string; startX: number; startY: number; moved: boolean } | null>(null);
-  const [dragging, setDragging] = useState<{ id: string; dx: number; dy: number; target: DropTarget } | null>(null);
-  const canPlay = myTurn && view.phase === 'play';
+  const [dragState, setDragging] = useState<{ id: string; dx: number; dy: number; target: DropTarget } | null>(null);
+  // the turn timer can play the very card I'm holding: drop the drag with it
+  const dragging = dragState && baseLayout.has(dragState.id) ? dragState : null;
   const inside = (r: DOMRect | undefined, x: number, y: number, pad = 10) =>
     !!r && x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad;
   // drop zones are measured once when a drag starts, not on every pointer move (each read forced a layout)
@@ -521,12 +561,14 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
     }
     return null;
   };
+  /** How far down a card may follow the finger: from the back row to the front row, never off the screen. */
+  const dragY = (id: string, dy: number) => Math.min(-baseLayout.get(id)!.y, dy);
   /** The slot nearest to where the dragged card is now (works across both rows). */
   const slotFor = (id: string, dx: number, dy: number) => {
     const from = handIds.indexOf(id);
     const start = baseLayout.get(id)!;
     const x = start.x + dx;
-    const y = start.y + Math.min(0, dy);
+    const y = start.y + dragY(id, dy);
     let to = from;
     let best = Infinity;
     handIds.forEach((other, i) => {
@@ -570,7 +612,8 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
     cancelAnimationFrame(moveFrame.current);
     moveFrame.current = 0;
     setDragging(null);
-    if (!d) return;
+    // cancelled = the phone took the touch over (notification shade, back gesture): never play a card for that
+    if (!d || e.type === 'pointercancel' || !baseLayout.has(d.id)) return;
     if (!d.moved) return toggle(d.id);
     const target = dropTargetAt(e.clientX, e.clientY);
     if (target === 'discard') return void discard(d.id);
@@ -583,13 +626,16 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
     if (target !== 'hand') return;
     const { from, to } = slotFor(d.id, e.clientX - d.startX, e.clientY - d.startY);
     if (from === to) return;
-    setOrder([...moveId(handIds, from, to), ...stagedIds]);
+    const moved = moveId(handIds, from, to);
+    setOrder([...moved, ...stagedIds]);
+    setGroups(regroup(moved, to));
   };
 
   // While dragging, the other cards make room where the card would land (or close the hole when it's lifted out)
   const reorderPreview = dragging?.target === 'hand' ? slotFor(dragging.id, dragging.dx, dragging.dy) : null;
+  const movedIds = reorderPreview ? moveId(handIds, reorderPreview.from, reorderPreview.to) : handIds;
   const layout = !dragging ? baseLayout
-    : reorderPreview ? layoutHand(moveId(handIds, reorderPreview.from, reorderPreview.to))
+    : reorderPreview ? layoutHand(movedIds, regroup(movedIds, reorderPreview.to))
     : layoutHand(handIds.filter((x) => x !== dragging.id));
   // a gentle fan: the ends of each row tilt out and dip a little, like cards held in the hand
   const tilt = Math.min(4, (rows === 2 ? handCards.length / 2 : handCards.length) * 0.3);
@@ -601,7 +647,6 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
   const seatOf = (uid: string) => room.seats.findIndex((x) => x?.userId === uid);
   const reactFor = (seat: number) => reactions.filter((r) => seatOf(r.userId) === seat).slice(-1)[0];
   const lastRound = view.history[view.history.length - 1];
-  const roundOver = view.phase === 'roundEnd' || view.phase === 'gameEnd';
   const turnName = view.players[view.turn]?.name;
   const handPoints = handTotal(view.hand);
 
@@ -630,6 +675,18 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
     : myTurn
       ? `${t('yourTurn')} ${view.phase === 'draw' ? t('drawHint') : t('playHint')}`
       : t('waitingFor', { name: turnName });
+
+  const nameOf = (seat: number) => (seat === me ? t('you') : view.players[seat].name);
+  const reveal = roundOver && !resultsShown && lastRound && (
+    <div className="round-reveal" role="status">
+      <b>
+        {lastRound.winner === null ? t('blocked') : lastRound.winner === me ? t('youWinRound') : t('wins', { name: nameOf(lastRound.winner) })}
+        {lastRound.rami && <span className="rami-badge">{t('rami')}</span>}
+      </b>
+      {lastRound.joker && <span>★ → {nameOf(lastRound.joker.to)} <b className="num">+{lastRound.joker.points}</b></span>}
+      <Button size="sm" variant="gold" icon="trophy" onClick={() => setResultsShown(true)}>{t('seeResults')}</Button>
+    </div>
+  );
 
   return (
     <div className={`table-page table-${theme.id}`} style={{ background: theme.rim, ['--accent' as string]: theme.accent, ['--trim' as string]: theme.trim, ['--print' as string]: theme.print }}>
@@ -765,6 +822,8 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
               </Pressable>
             </div>
 
+            {reveal}
+
             {staged.length > 0 && (
               <div className="staging">
                 {staged.map((g, i) => (
@@ -797,7 +856,7 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
                   {selShape && opened && <Button size="sm" icon="layDown" disabled={busy} onClick={layDown}>{t('meld')} <span className="num">{selShape.points}</span></Button>}
                   {selShape && !opened && <Button size="sm" variant="secondary" icon="plus" onClick={stage}>{t('addGroup')} <span className="num">{selShape.points}</span></Button>}
                   {goOut && (
-                    <Button size="sm" variant="gold" icon="flag" className="go-out" disabled={busy} onClick={() => send(goOut)}>
+                    <Button size="sm" variant="gold" icon="flag" className="go-out" disabled={busy} onClick={() => void finish(goOut)}>
                       {t('goOut')}
                     </Button>
                   )}
@@ -827,7 +886,7 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
                 const p = isDragged ? baseLayout.get(c.id)! : layout.get(c.id) ?? baseLayout.get(c.id)!;
                 const y = p.y + p.k * p.k * cardW * 0.08 - (sel ? cardW * 0.26 : 0);
                 const transform = isDragged
-                  ? `translate3d(${p.x + dragging!.dx}px, ${p.y + Math.min(0, dragging!.dy) - 14}px, 0) rotate(${Math.max(-8, Math.min(8, dragging!.dx / 30))}deg) scale(1.08)`
+                  ? `translate3d(${p.x + dragging!.dx}px, ${p.y + dragY(c.id, dragging!.dy) - 14}px, 0) rotate(${Math.max(-8, Math.min(8, dragging!.dx / 30))}deg) scale(1.08)`
                   : `translate3d(${p.x.toFixed(1)}px, calc(${y.toFixed(1)}px + var(--hov, 0px)), 0) rotate(${(p.k * tilt).toFixed(2)}deg)`;
                 return (
                   <HandCard
@@ -845,12 +904,26 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
             </div>
           </div>
         ) : (
-          <div ref={myAreaRef} className="my-area spectator"><div className="status">{t('spectating')} · {status}</div></div>
+          <div ref={myAreaRef} className="my-area spectator"><div className="status">{t('spectating')} · {status}</div>{reveal}</div>
         )}
       </div>
 
       {/* ---- overlays ---- */}
-      {roundOver && lastRound && (
+      {gift && (
+        <Modal title={t('giveJoker')} onClose={closeGift}>
+          <p className="muted">{t('giveJokerHint', { n: JOKER_GIFT_PENALTY })}</p>
+          <div className="joker-targets">
+            {targets.map((seat) => (
+              <Pressable key={seat} className="joker-target" disabled={busy} onClick={() => { setGift(null); void send({ ...gift, to: seat }); }}>
+                <Avatar id={room.seats[seat]?.userId ?? null} name={view.players[seat].name} ver={room.seats[seat]?.avatarVer} size={40} bot={view.players[seat].isBot} />
+                <span className="joker-target-name">{view.players[seat].name}</span>
+                <span className="num">{view.totals[seat]} → {view.totals[seat] + JOKER_GIFT_PENALTY}</span>
+              </Pressable>
+            ))}
+          </div>
+        </Modal>
+      )}
+      {roundOver && resultsShown && lastRound && (
         <RoundEnd view={view} room={room} onLeave={onLeave} secsLeft={secsLeft} />
       )}
       {panel === 'scores' && <Scores view={view} room={room} onClose={closePanel} />}

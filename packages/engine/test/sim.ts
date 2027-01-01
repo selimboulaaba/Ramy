@@ -2,7 +2,7 @@
 import {
   type Action, type BotLevel, type Card, type GameSettings, type GameState, type Rng, analyzeMeld, applyAction, autoStep,
   botStep, chooseDiscard, createDecks, createGame, discardableCards, handTotal, seededRng, startNextRound, teamOf,
-  NEVER_OPENED_PENALTY,
+  JOKER_GIFT_PENALTY, NEVER_OPENED_PENALTY,
 } from '../src';
 
 export const DECK = new Map(createDecks().map((c) => [c.id, c]));
@@ -53,12 +53,15 @@ function checkScores(prev: GameState, action: Action, state: GameState) {
   check(r.rami === rami, 'rami flag');
   const mult = rami && s.doubleOnRami ? 2 : 1;
   check(r.mult === mult, 'mult');
+  const gift = action.type === 'discard' || action.type === 'goOut' ? action.to : undefined;
+  check(r.joker?.to === gift, 'joker gift');
   state.players.forEach((_, seat) => {
     let expected: number;
     if (r.winner === null || seat === r.winner) expected = 0;
     else if (s.teams && teamOf(s, seat) === teamOf(s, r.winner)) expected = 0;
     else if (!state.opened[seat]) expected = NEVER_OPENED_PENALTY * mult;
     else expected = handTotal(state.hands[seat]) * mult;
+    if (seat === gift) expected += JOKER_GIFT_PENALTY;
     check(r.scores[seat] === expected, `seat ${seat} scored ${r.scores[seat]}, expected ${expected}`);
   });
   if (state.phase === 'gameEnd') {

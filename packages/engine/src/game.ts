@@ -5,6 +5,8 @@ import { findBestMelds } from './bot';
 
 export const HAND_SIZE = 14;
 export const NEVER_OPENED_PENALTY = 100;
+/** "Tfadhel": extra penalty for the opponent who is handed the joker a player goes out with. */
+export const JOKER_GIFT_PENALTY = 50;
 
 export interface PlayerInfo {
   id: string;
@@ -30,6 +32,8 @@ export interface RoundResult {
   breakdown: ScoreReason[];
   /** Penalty multiplier applied this round (2 after a rami). */
   mult: number;
+  /** The winner went out with a joker and gave it to this seat (points are added after the multiplier). */
+  joker?: { to: number; points: number };
 }
 
 export type ScoreReason =
@@ -47,6 +51,8 @@ export interface GameEvent {
   kind: GameEventKind;
   cards?: Card[];
   points?: number;
+  /** Seat that was handed the last-card joker. */
+  to?: number;
 }
 
 export type Phase = 'draw' | 'play' | 'roundEnd' | 'gameEnd';
@@ -105,12 +111,13 @@ export type Action =
   | { type: 'meld'; melds: string[][] }
   | { type: 'layoff'; meldId: string; cardIds: string[] }
   | { type: 'swap'; meldId: string; cardId: string }
-  | { type: 'discard'; cardId: string }
+  /** `to`: when the very last card is a joker, the opponent it is given to. */
+  | { type: 'discard'; cardId: string; to?: number }
   /**
    * Go out in one move without having opened: no minimum points, as long as every card goes into new melds
    * or onto melds already on the table, with at most one card left to throw.
    */
-  | { type: 'goOut'; melds: string[][]; layoffs: { meldId: string; cardIds: string[] }[]; discardId?: string };
+  | { type: 'goOut'; melds: string[][]; layoffs: { meldId: string; cardIds: string[] }[]; discardId?: string; to?: number };
 
 export type ErrorCode =
   | 'NOT_YOUR_TURN' | 'WRONG_PHASE' | 'CANNOT_TAKE_DISCARD' | 'EMPTY_DISCARD' | 'CARD_NOT_IN_HAND'
@@ -138,6 +145,31 @@ export function discardableCards(state: GameState, seat: number): Card[] {
 }
 
 export const teamOf = (s: GameSettings, seat: number): number | null => (s.teams ? seat % 2 : null);
+
+/**
+ * The joker `card` would take out of this meld, or undefined.
+ * In a run, the real card takes the joker's place at any time. In a set, the joker stays while there is still room:
+ * a third real card is simply added next to it, and only the card that closes the full set of 4 frees the joker.
+ */
+export function swapSlot(meld: Pick<Meld, 'type' | 'cards'>, card: Card): MeldCard | undefined {
+  if (isJoker(card)) return undefined;
+  if (meld.type === 'run')
+    return meld.cards.find((m) => isJoker(m.card) && m.suit === card.suit && (m.rank === card.rank || (m.rank === 14 && card.rank === 1)));
+  if (meld.cards.length < 4 || meld.cards.some((m) => !isJoker(m.card) && m.card.suit === card.suit)) return undefined;
+  return meld.cards.find((m) => isJoker(m.card) && m.rank === card.rank);
+}
+
+/** Opponents who can be handed the joker a player goes out with (never a partner). */
+export const jokerTargets = (s: GameSettings, seat: number, players: number): number[] =>
+  Array.from({ length: players }, (_, i) => i).filter((i) => i !== seat && (!s.teams || teamOf(s, i) !== teamOf(s, seat)));
+
+/** Checks who the last card is given to: only a joker, only when going out, only to an opponent. */
+function giftTarget(state: GameState, seat: number, to: number | undefined, last: Card | undefined, goingOut: boolean): number | undefined {
+  if (to === undefined || to === null) return undefined;
+  if (!goingOut || !last || !isJoker(last) || !jokerTargets(state.settings, seat, state.players.length).includes(to))
+    throw new RamyError('BAD_ACTION', 'to');
+  return to;
+}
 
 export function createGame(settingsIn: Partial<GameSettings>, players: PlayerInfo[], rng: Rng): GameState {
   if (players.length < 2 || players.length > 4) throw new RamyError('BAD_ACTION', 'players');
@@ -326,13 +358,7 @@ export function applyAction(prev: GameState, seat: number, action: Action, rng: 
       const meld = state.melds.find((m) => m.id === action.meldId);
       if (!meld) throw new RamyError('UNKNOWN_MELD');
       const [card] = takeFromHand(hand, [action.cardId]);
-      if (isJoker(card)) throw new RamyError('NO_SWAP');
-      const naturalSuits = meld.cards.filter((m) => !isJoker(m.card)).map((m) => m.card.suit);
-      const slot = meld.cards.find((m) => {
-        if (!isJoker(m.card)) return false;
-        if (meld.type === 'run') return m.suit === card.suit && (m.rank === card.rank || (m.rank === 14 && card.rank === 1));
-        return m.rank === card.rank && !naturalSuits.includes(card.suit);
-      });
+      const slot = swapSlot(meld, card);
       if (!slot) throw new RamyError('NO_SWAP');
       const joker = slot.card;
       const shape = analyzeMeld(meld.cards.map((m) => (m === slot ? card : m.card)), s.maxJokersPerMeld, meld.type);
@@ -350,12 +376,13 @@ export function applyAction(prev: GameState, seat: number, action: Action, rng: 
       if (state.took && s.discardRule === 'must_use' && hand.some((c) => c.id === state.took))
         throw new RamyError('MUST_USE_TAKEN');
       if (!discardableCards(state, seat).some((c) => c.id === card.id)) throw new RamyError('CARD_IS_PLAYABLE');
+      const to = giftTarget(state, seat, action.to, card, hand.length === 1);
       state.hands[seat] = removeFromHand(hand, [card.id]);
       state.discard.push(card);
       state.deuxieme = s.noDeuxieme && state.hands[seat].some((c) => isTwin(c, card)) ? card.id : null;
       remember(state, seat, 'threw', card);
-      pushEvent(state, { seat, kind: 'discard', cards: [card] });
-      if (!state.hands[seat].length) return endRound(state, seat);
+      pushEvent(state, { seat, kind: 'discard', cards: [card], to });
+      if (!state.hands[seat].length) return endRound(state, seat, to);
       state.turn = (state.turn + 1) % state.players.length;
       state.turnNo += 1;
       state.phase = 'draw';
@@ -374,6 +401,7 @@ export function applyAction(prev: GameState, seat: number, action: Action, rng: 
       if (cards.length !== hand.length) throw new RamyError('CANNOT_GO_OUT');
       if (action.discardId && action.discardId === state.took) throw new RamyError('CANNOT_DISCARD_TAKEN');
       const byId = new Map(cards.map((c) => [c.id, c]));
+      const to = giftTarget(state, seat, action.to, action.discardId ? byId.get(action.discardId) : undefined, true);
       for (const ids of melds) {
         const shape = analyzeMeld(ids.map((id) => byId.get(id)!), s.maxJokersPerMeld);
         if (!shape) throw new RamyError('INVALID_MELD');
@@ -394,9 +422,9 @@ export function applyAction(prev: GameState, seat: number, action: Action, rng: 
         const last = byId.get(action.discardId)!;
         state.discard.push(last);
         remember(state, seat, 'threw', last);
-        pushEvent(state, { seat, kind: 'discard', cards: [last] });
+        pushEvent(state, { seat, kind: 'discard', cards: [last], to });
       }
-      return endRound(state, seat);
+      return endRound(state, seat, to);
     }
 
     default:
@@ -465,7 +493,7 @@ export function teamTotals(state: GameState): number[] | null {
   return [totals[0] + totals[2], totals[1] + totals[3]];
 }
 
-function endRound(state: GameState, winner: number | null): GameState {
+function endRound(state: GameState, winner: number | null, jokerTo?: number): GameState {
   const s = state.settings;
   const rami = winner !== null && state.openedThisTurn;
   const mult = rami && s.doubleOnRami ? 2 : 1;
@@ -477,6 +505,7 @@ function endRound(state: GameState, winner: number | null): GameState {
     return { kind: 'hand', base: handTotal(state.hands[seat]), cards: state.hands[seat].length };
   });
   const scores = breakdown.map((b) => ('base' in b ? b.base * mult : 0));
+  if (jokerTo !== undefined) scores[jokerTo] += JOKER_GIFT_PENALTY;
   state.history.push({
     round: state.round,
     winner,
@@ -486,6 +515,7 @@ function endRound(state: GameState, winner: number | null): GameState {
     opened: [...state.opened],
     breakdown,
     mult,
+    ...(jokerTo !== undefined ? { joker: { to: jokerTo, points: JOKER_GIFT_PENALTY } } : {}),
   });
   if (winner !== null) pushEvent(state, { seat: winner, kind: 'out' });
   state.phase = 'roundEnd';
