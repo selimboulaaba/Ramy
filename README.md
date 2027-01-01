@@ -15,6 +15,7 @@ Everything runs on free plans. No credit card needed.
 - **Use the same account on several phones**: sign in with your email again, or use a "Connect another phone" code generated on a phone that's already logged in.
 - 2, 3 or 4 players, or **2 vs 2 teams**. Fill empty seats with bots ("Am Salah", "Khalti Fatma"…).
 - Room settings: opening at 71 or 51 · opening run required (joker OK / no joker / not required) · discard pile rule (free / only after opening / must be played at once) · jokers per meld · end at a **points limit ending in 1** (101, 501, 1001, 7001…) or after **N rounds** · turn timer · rami doubles penalties.
+- Opening: each player who opens must beat the highest opening of the round (someone opened with 80: the next needs 81). The number to reach is always shown next to the piles.
 - Rules: 2×54 cards (each deck has its own back) = 108 cards and 4 jokers, 14 cards each. Never opened = **100 points**. Swap jokers, add to any meld. Going out with a joker: give it to one opponent, who takes +50.
 - Tunisian look: tables Sidi Bou Saïd, Café Chaouch, Médina, Kairouan, Djerba and Sahara · card backs Zellige, Khomsa, Hout, Yasmine, Mergoum and Classic, with a colour per deck · K/Q/J faces with crown, jasmine and chechia · darbuka sounds · confetti in the flag's colours.
 - Interface in Tounsi (Derja), French or English.

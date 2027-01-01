@@ -172,7 +172,7 @@ const en = {
   stepDraw: 'Draw',
   stepMeld: 'Lay down',
   stepDiscard: 'Discard',
-  handLabel: 'Hand',
+  openNeed: 'To open',
   settingsTitle: 'Settings',
   roomRules: 'Room rules',
   cardsCount: '{n} cards',
@@ -546,7 +546,7 @@ const fr: Dict = {
   stepDraw: 'Piocher',
   stepMeld: 'Poser',
   stepDiscard: 'Jeter',
-  handLabel: 'Main',
+  openNeed: 'Descendre',
   settingsTitle: 'Réglages',
   roomRules: 'Règles de la salle',
   cardsCount: '{n} cartes',
@@ -913,7 +913,7 @@ const tn: Dict = {
   stepDraw: 'Jbed',
   stepMeld: 'Enzel',
   stepDiscard: 'Armi',
-  handLabel: 'Yeddek',
+  openNeed: 'Nzoul',
   settingsTitle: 'Réglages',
   roomRules: 'Règles mta3 el room',
   cardsCount: '{n} war9at',
@@ -1139,9 +1139,9 @@ export const LANGS: { id: Lang; label: string }[] = [
 ];
 
 export const TIPS: Record<'en' | 'fr' | 'tn', string[]> = {
-  en: ['Your first lay-down must reach 71 points (or 51).', 'A card that fits on the table can’t be thrown.', 'Swap a joker on the table with the real card it stands for.', 'Going out in one turn is a RAMI: everyone else pays double.', 'Never opened at the end of a round? That’s 100 points.', 'Drag a card onto the discard pile to throw it.'],
-  fr: ['Ta première pose doit faire 71 points (ou 51).', 'Une carte qui se pose ne peut pas être jetée.', 'Échange un joker de la table contre la vraie carte.', 'Finir en un seul tour, c’est un RAMI : les autres paient double.', 'Jamais descendu à la fin de la manche ? 100 points.', 'Glisse une carte sur la défausse pour la jeter.'],
-  tn: ['Awel marra tenzel lazem 71 point (wala 51).', 'El war9a elli tetrakkeb ma tetremach.', 'Baddel el joker elli 3al tawla bel war9a el s7i7a.', 'Tekmel f dour wa7ed = RAMI: lokhrin ykhallsou dhouble.', 'Ma nzeltech fi ekher el manche? 100 point.', 'Jorr el war9a 3al mermia bech termiha.'],
+  en: ['Your first lay-down must reach 71 points (or 51), and more than whoever opened before you.', 'A card that fits on the table can’t be thrown.', 'Swap a joker on the table with the real card it stands for.', 'Going out in one turn is a RAMI: everyone else pays double.', 'Never opened at the end of a round? That’s 100 points.', 'Drag a card onto the discard pile to throw it.'],
+  fr: ['Ta première pose doit faire 71 points (ou 51), et plus que celui qui est descendu avant toi.', 'Une carte qui se pose ne peut pas être jetée.', 'Échange un joker de la table contre la vraie carte.', 'Finir en un seul tour, c’est un RAMI : les autres paient double.', 'Jamais descendu à la fin de la manche ? 100 points.', 'Glisse une carte sur la défausse pour la jeter.'],
+  tn: ['Awel marra tenzel lazem 71 point (wala 51), w akther melli nzel 9ablek.', 'El war9a elli tetrakkeb ma tetremach.', 'Baddel el joker elli 3al tawla bel war9a el s7i7a.', 'Tekmel f dour wa7ed = RAMI: lokhrin ykhallsou dhouble.', 'Ma nzeltech fi ekher el manche? 100 point.', 'Jorr el war9a 3al mermia bech termiha.'],
 };
 
 /** Quick reactions — Tunisian phrases work in every language */

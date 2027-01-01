@@ -86,6 +86,22 @@ describe('opening', () => {
       expect((e as RamyError).code).toBe('OPENING_NEEDS_RUN');
     }
   });
+  it('must beat the previous opening of the round', () => {
+    const melds = [['0H10', '0H11', '0H12', '0H13', '0H1'], ['0S13', '0D13', '0C13']]; // 81 points
+    const ready = (best: number) => {
+      const g = applyAction(rigged(hand), 0, { type: 'draw', from: 'stock' }, seeded(2));
+      g.bestOpening = best;
+      return g;
+    };
+    expect(viewFor(ready(0), 0).openingNeed).toBe(71);
+    expect(viewFor(ready(40), 0).openingNeed).toBe(71);
+    expect(() => applyAction(ready(81), 0, { type: 'meld', melds }, seeded(2))).toThrow('OPENING_TOO_LOW');
+    expect(findOpening(hand, sanitizeSettings({}), 200)).toBeNull();
+    const next = applyAction(ready(80), 0, { type: 'meld', melds }, seeded(2));
+    expect(viewFor(next, 1).openingNeed).toBe(82);
+    next.phase = 'roundEnd';
+    expect(viewFor(startNextRound(next, seeded(2)), 1).openingNeed).toBe(71);
+  });
   it('bot finds an opening', () => {
     const plan = findOpening(hand, sanitizeSettings({}));
     expect(plan?.points).toBeGreaterThanOrEqual(71);

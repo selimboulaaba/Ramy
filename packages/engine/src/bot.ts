@@ -1,6 +1,6 @@
 import { type Card, type Suit, SUITS, handValue, isJoker, meldValue } from './cards';
 import { analyzeMeld } from './melds';
-import { type Action, type GameState, canTakeDiscard, discardableCards, findGoOut, jokerTargets, seatTotals, seenOf } from './game';
+import { type Action, type GameState, canTakeDiscard, discardableCards, findGoOut, jokerTargets, openingNeed, seatTotals, seenOf } from './game';
 import type { BotLevel, GameSettings } from './settings';
 import type { Rng } from './cards';
 
@@ -120,9 +120,10 @@ export function findBestMelds(hand: Card[], maxJokers: number, keep = 1, accept?
   return best;
 }
 
-export function findOpening(hand: Card[], s: GameSettings): MeldPlan | null {
+/** Best valid opening in a hand; `need` is the minimum to reach (see openingNeed). */
+export function findOpening(hand: Card[], s: GameSettings, need: number = s.openingPoints): MeldPlan | null {
   return findBestMelds(hand, s.maxJokersPerMeld, 1, (p) => {
-    if (p.points < s.openingPoints) return false;
+    if (p.points < need) return false;
     if (s.openingRun === 'run') return p.hasRun;
     if (s.openingRun === 'clean_run') return p.hasCleanRun;
     return true;
@@ -256,7 +257,7 @@ function wantsDiscard(state: GameState, seat: number, level: BotLevel): boolean 
   if (isJoker(top)) return level === 'hard';
   const hand = [...state.hands[seat], top];
   if (!state.opened[seat]) {
-    const plan = findOpening(hand, state.settings);
+    const plan = findOpening(hand, state.settings, openingNeed(state));
     return !!plan && plan.melds.flat().includes(top.id);
   }
   const plan = findBestMelds(hand, state.settings.maxJokersPerMeld, 1);
@@ -305,8 +306,9 @@ function nextMove(state: GameState, seat: number, rng: Rng): Action {
       const out = findGoOut(state, seat);
       if (out) return out;
     }
-    const plan = findOpening(hand, s);
-    if (plan && plan.points >= s.openingPoints + L.openMargin && rng() < L.open) return { type: 'meld', melds: plan.melds };
+    const need = openingNeed(state);
+    const plan = findOpening(hand, s, need);
+    if (plan && plan.points >= need + L.openMargin && rng() < L.open) return { type: 'meld', melds: plan.melds };
   } else {
     if (rng() < L.meld) {
       const plan = findBestMelds(hand, s.maxJokersPerMeld, 1);

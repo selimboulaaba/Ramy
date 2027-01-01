@@ -77,6 +77,8 @@ export interface GameState {
   /** Id of the top discard when it is a "deuxième" (thrown while its twin stayed in hand): the next player can't take it. */
   deuxieme?: string | null;
   openedThisTurn: boolean;
+  /** Highest opening laid down this round: the next player to open must beat it. Missing in older saved states. */
+  bestOpening?: number;
   history: RoundResult[];
   meldSeq: number;
   events: GameEvent[];
@@ -129,6 +131,10 @@ export class RamyError extends Error {
     super(code);
   }
 }
+
+/** Points the next opening must reach: the room's minimum, then always more than the best opening of the round. */
+export const openingNeed = (state: Pick<GameState, 'settings' | 'bestOpening'>): number =>
+  Math.max(state.settings.openingPoints, (state.bestOpening ?? 0) + 1);
 
 /** Would this card fit onto one of the melds already on the table? */
 export function fitsOnTable(state: GameState, card: Card): boolean {
@@ -219,6 +225,7 @@ export function startNextRound(prev: GameState, rng: Rng): GameState {
   state.discard = [];
   state.melds = [];
   state.opened = state.players.map(() => false);
+  state.bestOpening = 0;
   state.turn = state.starter;
   state.turnNo = 1;
   state.phase = 'draw';
@@ -321,12 +328,13 @@ export function applyAction(prev: GameState, seat: number, action: Action, rng: 
       const points = shapes.reduce((t, m) => t + m.points, 0);
       const opening = !state.opened[seat];
       if (opening) {
-        if (points < s.openingPoints) throw new RamyError('OPENING_TOO_LOW', String(points));
+        if (points < openingNeed(state)) throw new RamyError('OPENING_TOO_LOW', String(points));
         if (s.openingRun === 'run' && !shapes.some((m) => m.type === 'run')) throw new RamyError('OPENING_NEEDS_RUN');
         if (s.openingRun === 'clean_run' && !shapes.some((m) => m.type === 'run' && m.jokers === 0))
           throw new RamyError('OPENING_NEEDS_CLEAN_RUN');
         state.opened[seat] = true;
         state.openedThisTurn = true;
+        state.bestOpening = points;
       }
       for (const shape of shapes) {
         state.melds.push({ id: `m${++state.meldSeq}`, owner: seat, type: shape.type, cards: shape.cards });

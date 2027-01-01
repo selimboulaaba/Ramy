@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
 import {
   type Action, type Card as CardT, type GameView, type Meld, type PlayerView,
-  analyzeMeld, findBestMelds, findGoOut, findOpening, fitsOnTable, handTotal, isJoker, jokerTargets, rankLabel, swapSlot, JOKER_GIFT_PENALTY,
+  analyzeMeld, findBestMelds, findGoOut, findOpening, fitsOnTable, isJoker, jokerTargets, rankLabel, swapSlot, JOKER_GIFT_PENALTY,
   type GameState,
 } from '@ramy/engine';
 import { useSession } from '../lib/session';
@@ -125,6 +125,8 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
   const myTurn = me >= 0 && view.turn === me && (view.phase === 'draw' || view.phase === 'play');
   const opened = me >= 0 && view.players[me].opened;
   const s = view.settings;
+  // a server not updated yet doesn't send it
+  const need = view.openingNeed ?? s.openingPoints;
   const roundOver = view.phase === 'roundEnd' || view.phase === 'gameEnd';
 
   const [order, setOrder] = useState<string[]>([]);
@@ -245,7 +247,7 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
   const runOk =
     s.openingRun === 'none' ||
     stagedShapes.some((m) => m?.type === 'run' && (s.openingRun === 'run' || m.jokers === 0));
-  const canOpen = staged.length > 0 && stagedPoints >= s.openingPoints && runOk && handCards.length >= 1;
+  const canOpen = staged.length > 0 && stagedPoints >= need && runOk && handCards.length >= 1;
 
   // ---- event feed: sounds, vibration, log lines ----
   useEffect(() => {
@@ -343,7 +345,7 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
           setBusy(false);
           if (r?.error) {
             const [code, detail] = r.error.split(':');
-            toast(t(code, { n: detail ?? '', need: s.openingPoints }));
+            toast(t(code, { n: detail ?? '', need }));
             setShake(Date.now());
             if (code === 'CARD_IS_PLAYABLE' && action.type === 'discard') {
               const card = view.hand.find((c) => c.id === action.cardId);
@@ -357,7 +359,7 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
           } else resolve(true);
         });
       }),
-    [socket, t, s.openingPoints, s.maxJokersPerMeld, prefs.vibrate, view.hand, view.melds],
+    [socket, t, need, s.maxJokersPerMeld, prefs.vibrate, view.hand, view.melds],
   );
 
   const canPlay = myTurn && view.phase === 'play';
@@ -411,11 +413,11 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
     const hand = handCards;
     if (!opened) {
       // groups already put aside count too: look at the whole hand and lay the plan out afresh
-      const plan = findOpening(view.hand, s);
+      const plan = findOpening(view.hand, s, need);
       if (plan) {
         setStaged(plan.melds);
         setSelected([]);
-      } else toast(t('OPENING_TOO_LOW', { n: findBestMelds(view.hand, s.maxJokersPerMeld)?.points ?? 0, need: s.openingPoints }));
+      } else toast(t('OPENING_TOO_LOW', { n: findBestMelds(view.hand, s.maxJokersPerMeld)?.points ?? 0, need }));
     } else {
       const plan = findBestMelds(hand, s.maxJokersPerMeld);
       const fit = hand.find((c) => fitIds.has(c.id));
@@ -648,7 +650,6 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
   const reactFor = (seat: number) => reactions.filter((r) => seatOf(r.userId) === seat).slice(-1)[0];
   const lastRound = view.history[view.history.length - 1];
   const turnName = view.players[view.turn]?.name;
-  const handPoints = handTotal(view.hand);
 
   const meldsByOwner = view.players
     .map((p) => ({ p, melds: view.melds.filter((m) => m.owner === p.seat) }))
@@ -753,6 +754,11 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
               {view.discardTop ? <Card key={view.discardTop.id} card={view.discardTop} prefs={prefs} /> : <div className="card slot"><Icon name="discard" size={22} /></div>}
               {view.discardDeuxieme && <span className="deuxieme-badge">{t('deuxiemeBadge')}</span>}
             </div>
+            {/* points the next opening must reach: goes up each time someone opens */}
+            <div className="open-need" aria-live="polite">
+              <span>{t('openNeed')}</span>
+              <b key={need} className="num">{need}</b>
+            </div>
           </div>
 
           <div className="melds" ref={meldsRef} style={meldW ? { ['--mw' as string]: meldW + 'px' } : undefined}>
@@ -814,9 +820,6 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
                   <Icon name="timer" size={13} /> {secsLeft}
                 </span>
               )}
-              <div className="hand-pts" title={t('handLabel')}>
-                {t('handLabel')} <b className="num">{handPoints}</b>
-              </div>
               <Pressable className="my-total" onClick={() => setPanel('scores')} title={t('scores')}>
                 {t('total')} <b className="num">{view.teamTotals && view.players[me].team !== null ? view.teamTotals[view.players[me].team!] : view.totals[me]}</b>
               </Pressable>
@@ -836,12 +839,12 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
                 {canPlay && !opened ? (
                   <>
                     <Button size="sm" variant="gold" icon="layDown" className="open-btn" disabled={busy || !canOpen} onClick={openNow}>
-                      {canOpen ? t('openNow', { n: stagedPoints }) : t('needToOpen', { n: stagedPoints, need: s.openingPoints })}
+                      {canOpen ? t('openNow', { n: stagedPoints }) : t('needToOpen', { n: stagedPoints, need })}
                     </Button>
                     <Chip icon="undo" iconSize={17} label={t('clearStaging')} onClick={() => setStaged([])} />
                   </>
                 ) : (
-                  <div className={`staging-total ${canOpen ? 'ok' : ''}`}>{t('needToOpen', { n: stagedPoints, need: s.openingPoints })}</div>
+                  <div className={`staging-total ${canOpen ? 'ok' : ''}`}>{t('needToOpen', { n: stagedPoints, need })}</div>
                 )}
               </div>
             )}
