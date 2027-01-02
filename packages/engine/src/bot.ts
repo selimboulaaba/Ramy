@@ -337,8 +337,17 @@ function discardOrReturn(state: GameState, seat: number, careless?: Rng, read?: 
   return cardId ? { type: 'discard', cardId } : { type: 'returnDiscard' };
 }
 
-/** Minimal move used when a player's turn timer runs out: draw from the stock, then discard. */
+/**
+ * Minimal move used when a player's turn timer runs out: give back an unused card from the discard pile, draw from
+ * the stock, then throw that drawn card so the player's own hand is left as it was. Only when it can't be thrown
+ * (a joker, or a card that fits on the table) is another card chosen.
+ */
 export function autoStep(state: GameState, seat: number): Action {
   if (state.phase === 'draw') return { type: 'draw', from: 'stock' };
+  const lastEvent = state.events[state.events.length - 1];
+  if (lastEvent?.kind === 'draw_stock' && lastEvent.seat === seat) {
+    const drawn = state.hands[seat][state.hands[seat].length - 1];
+    if (!isJoker(drawn) && discardableCards(state, seat).some((c) => c.id === drawn.id)) return { type: 'discard', cardId: drawn.id };
+  }
   return discardOrReturn(state, seat);
 }

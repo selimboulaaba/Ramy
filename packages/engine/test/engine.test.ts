@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  type Card, type GameState, type Suit, analyzeMeld, applyAction, botStep, createDecks, createGame,
+  type Card, type GameState, type Suit, analyzeMeld, applyAction, autoStep, botStep, createDecks, createGame,
   chooseDiscard, findOpening, findGoOut, readTable, sanitizeSettings, seenOf, viewFor, RamyError,
 } from '../src';
 
@@ -152,6 +152,17 @@ describe('must_use discard rule', () => {
     g = applyAction(g, 0, { type: 'returnDiscard' }, seeded(4));
     expect(g.phase).toBe('draw');
     expect(() => applyAction(g, 0, { type: 'draw', from: 'discard' }, seeded(4))).toThrow();
+  });
+
+  it('on a timeout, gives the taken card back and throws the drawn card, not one from the hand', () => {
+    let g = rigged([c('2S'), c('9D'), c('4C')], { discardRule: 'must_use' });
+    g.discard = [c('KH', 1)];
+    g.stock = [c('3D', 1)];
+    g = applyAction(g, 0, { type: 'draw', from: 'discard' }, seeded(4));
+    for (let i = 0; i < 3; i++) g = applyAction(g, 0, autoStep(g, 0), seeded(4));
+    expect(g.turn).toBe(1);
+    expect(g.hands[0].map((x) => x.id)).toEqual(['0S2', '0D9', '0C4']);
+    expect(g.discard.map((x) => x.id)).toEqual(['1H13', '1D3']);
   });
 });
 

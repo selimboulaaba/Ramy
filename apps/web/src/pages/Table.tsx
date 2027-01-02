@@ -383,8 +383,17 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
     if (targets.length === 1) return send({ ...action, to: targets[0] });
     setGift(action);
   };
+  const giveBack = async () => {
+    const id = view.took;
+    if (await send({ type: 'returnDiscard' })) {
+      setSelected((sel) => sel.filter((x) => x !== id));
+      toast(t('returnedDraw'));
+    }
+  };
   const discard = async (cardId = selected.length === 1 ? selected[0] : null) => {
     if (!cardId) return;
+    // throwing back the card just taken from the pile = giving it back, then drawing from the stock
+    if (canPlay && cardId === view.took) return void giveBack();
     if (view.hand.length === 1 && canPlay) return void finish({ type: 'discard', cardId });
     if (await send({ type: 'discard', cardId })) setSelected((sel) => sel.filter((x) => x !== cardId));
   };
@@ -896,9 +905,9 @@ export function Table({ room, view, chat, reactions, voice, onLeave, offline = f
                     const why = explainInvalid(selCards, s);
                     return why ? <span className="chip bad why"><Icon name="close" size={14} /> {t(why.key, why.vars)}</span> : null;
                   })()}
-                  {selected.length === 1 && <Button size="sm" variant="danger" icon="discard" disabled={busy} onClick={() => discard()}>{t('discard')}</Button>}
+                  {selected.length === 1 && selected[0] !== view.took && <Button size="sm" variant="danger" icon="discard" disabled={busy} onClick={() => discard()}>{t('discard')}</Button>}
                   {view.took && view.hand.some((c) => c.id === view.took) && (
-                    <Chip icon="undo" onClick={() => send({ type: 'returnDiscard' })}>{t('returnCard')}</Chip>
+                    <Button size="sm" variant="gold" icon="undo" disabled={busy} onClick={giveBack}>{t('returnCard')}</Button>
                   )}
                 </>
               )}
